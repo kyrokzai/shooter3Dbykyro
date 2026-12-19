@@ -1,0 +1,129 @@
+// Звуки синтезируются на лету (WebAudio) — без аудиофайлов.
+export class Sfx {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.noise = null;
+    this.enabled = true;
+  }
+
+  unlock() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.7;
+      const comp = this.ctx.createDynamicsCompressor();
+      comp.threshold.value = -14;
+      comp.ratio.value = 6;
+      this.master.connect(comp).connect(this.ctx.destination);
+      const len = this.ctx.sampleRate * 1.5;
+      this.noise = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = this.noise.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    }
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+
+  get ok() { return this.enabled && this.ctx && this.ctx.state === 'running'; }
+
+  noiseBurst({ t = 0, dur = 0.2, gain = 0.5, type = 'lowpass', freq = 2000, freqEnd = null, q = 0.7, attack = 0.002 }) {
+    const c = this.ctx, now = c.currentTime + t;
+    const src = c.createBufferSource();
+    src.buffer = this.noise;
+    src.playbackRate.value = 0.9 + Math.random() * 0.2;
+    const f = c.createBiquadFilter();
+    f.type = type;
+    f.frequency.setValueAtTime(freq, now);
+    if (freqEnd) f.frequency.exponentialRampToValueAtTime(freqEnd, now + dur);
+    f.Q.value = q;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(gain, now + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    src.connect(f).connect(g).connect(this.master);
+    src.start(now, Math.random() * 0.5);
+    src.stop(now + dur + 0.05);
+  }
+
+  tone({ t = 0, dur = 0.15, gain = 0.3, type = 'sine', freq = 440, freqEnd = null, attack = 0.003 }) {
+    const c = this.ctx, now = c.currentTime + t;
+    const o = c.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, now);
+    if (freqEnd) o.frequency.exponentialRampToValueAtTime(freqEnd, now + dur);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(gain, now + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    o.connect(g).connect(this.master);
+    o.start(now);
+    o.stop(now + dur + 0.05);
+  }
+
+  shot(id) {
+    if (!this.ok) return;
+    if (id === 'sniper') {
+      this.noiseBurst({ dur: 0.08, gain: 1.0, type: 'highpass', freq: 1200, attack: 0.001 });
+      this.noiseBurst({ dur: 0.9, gain: 0.75, freq: 1800, freqEnd: 140, attack: 0.002 });
+      this.tone({ dur: 0.35, gain: 0.7, freq: 110, freqEnd: 38 });
+      this.noiseBurst({ t: 0.45, dur: 0.12, gain: 0.12, type: 'bandpass', freq: 2600, q: 4 });
+      this.noiseBurst({ t: 0.62, dur: 0.1, gain: 0.12, type: 'bandpass', freq: 1900, q: 4 });
+    } else if (id === 'pistol') {
+      this.noiseBurst({ dur: 0.05, gain: 0.8, type: 'highpass', freq: 1800, attack: 0.001 });
+      this.noiseBurst({ dur: 0.28, gain: 0.55, freq: 2600, freqEnd: 300 });
+      this.tone({ dur: 0.12, gain: 0.45, freq: 180, freqEnd: 60 });
+    } else {
+      this.noiseBurst({ dur: 0.04, gain: 0.75, type: 'highpass', freq: 1500, attack: 0.001 });
+      this.noiseBurst({ dur: 0.22, gain: 0.6, freq: 2200, freqEnd: 220 });
+      this.tone({ dur: 0.14, gain: 0.5, freq: 140, freqEnd: 45 });
+    }
+  }
+
+  dry() { if (this.ok) this.noiseBurst({ dur: 0.04, gain: 0.25, type: 'bandpass', freq: 3200, q: 3 }); }
+
+  reload(dur) {
+    if (!this.ok) return;
+    this.noiseBurst({ t: 0.05, dur: 0.06, gain: 0.3, type: 'bandpass', freq: 1500, q: 3 });
+    this.noiseBurst({ t: dur * 0.55, dur: 0.07, gain: 0.35, type: 'bandpass', freq: 2200, q: 3 });
+    this.noiseBurst({ t: dur * 0.85, dur: 0.09, gain: 0.35, type: 'bandpass', freq: 2800, q: 2 });
+  }
+
+  swap() { if (this.ok) this.noiseBurst({ dur: 0.12, gain: 0.18, type: 'bandpass', freq: 900, q: 1.5 }); }
+
+  hit() { if (this.ok) this.tone({ dur: 0.07, gain: 0.22, type: 'square', freq: 1650, freqEnd: 1400 }); }
+
+  headshot() {
+    if (!this.ok) return;
+    this.tone({ dur: 0.18, gain: 0.25, type: 'triangle', freq: 2100 });
+    this.tone({ t: 0.03, dur: 0.22, gain: 0.18, type: 'sine', freq: 3150 });
+  }
+
+  kill() {
+    if (!this.ok) return;
+    this.tone({ dur: 0.12, gain: 0.25, type: 'triangle', freq: 880 });
+    this.tone({ t: 0.1, dur: 0.25, gain: 0.25, type: 'triangle', freq: 1320 });
+  }
+
+  hurt() {
+    if (!this.ok) return;
+    this.tone({ dur: 0.22, gain: 0.5, freq: 95, freqEnd: 50 });
+    this.noiseBurst({ dur: 0.18, gain: 0.25, freq: 700, freqEnd: 200 });
+  }
+
+  death() {
+    if (!this.ok) return;
+    this.tone({ dur: 0.9, gain: 0.4, type: 'sawtooth', freq: 220, freqEnd: 55 });
+    this.noiseBurst({ dur: 0.8, gain: 0.2, freq: 900, freqEnd: 120 });
+  }
+
+  respawn() {
+    if (!this.ok) return;
+    this.noiseBurst({ dur: 0.5, gain: 0.25, type: 'bandpass', freq: 400, freqEnd: 3000, q: 1.2, attack: 0.25 });
+  }
+
+  click() { if (this.ok) this.tone({ dur: 0.05, gain: 0.12, type: 'triangle', freq: 1200 }); }
+}
+
+export const vibrate = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch {} };
