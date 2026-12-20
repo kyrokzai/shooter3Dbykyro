@@ -4,6 +4,10 @@ import assert from 'node:assert/strict';
 import { buildBody, hitZone, pickTarget, torsoSamplePoly } from '../js/body.js';
 import { computeSignature, similarity, identify } from '../js/signature.js';
 import { HostLogic } from '../js/hostlogic.js';
+import {
+  KNIFE, NADES, estimateDistance, viewFovY, nadeStrength, flashDuration, groundPos, throwDistance,
+  launchVelocity, flightTime, selfFlash, knifeReach,
+} from '../js/tactical.js';
 
 const W = 480, H = 270;
 
@@ -157,4 +161,130 @@ test('переподключение сохраняет статистику, и
   host.join('B', 'Хакер');
   assert.equal(host.players.get('B').kills, 3);
   assert.equal(host.players.get('B').connected, true);
+});
+
+
+// ---------- нож и гранаты ----------
+test('расстояние до человека по масштабу позы', () => {
+  // видео 1920×1080, экран 844×390 (кроп по ширине), кадр детекции 480×222
+  const vw = 1920, vh = 1080, W = 844, H = 390, fh = 222;
+  const near = estimateDistance(110, fh, vw, vh, W, H);
+  const far = estimateDistance(22, fh, vw, vh, W, H);
+  assert.ok(near > 0.4 && near < 1.6, `вплотную: ${near}`);
+  assert.ok(far > 3.5 && far < 8, `далеко: ${far}`);
+  assert.ok(Math.abs(far / near - 5) < 0.01, 'обратно пропорционально масштабу');
+  assert.equal(estimateDistance(0, fh, vw, vh, W, H), Infinity);
+  assert.ok(knifeReach(near) && !knifeReach(far));
+  // угол обзора экрана: с зумом уже
+  const f1 = viewFovY(vw, vh, W, H, 1), f2 = viewFovY(vw, vh, W, H, 2);
+  assert.ok(f1 > 20 && f1 < 40, `fov ${f1}`);
+  assert.ok(f2 < f1 * 0.55);
+});
+
+test('сила вспышки и дыма по расстоянию', () => {
+  assert.equal(nadeStrength('flash', 1), 1);
+  assert.equal(nadeStrength('flash', NADES.flash.zero), 0);
+  assert.equal(nadeStrength('flash', 20), 0);
+  const mid = nadeStrength('flash', 3.4);
+  assert.ok(mid > 0.2 && mid < 0.8, `середина ${mid}`);
+  assert.ok(nadeStrength('flash', 2) > nadeStrength('flash', 3));
+  assert.equal(nadeStrength('smoke', 1), 1);
+  assert.equal(nadeStrength('smoke', 3), 0);
+  assert.equal(nadeStrength('nope', 1), 0);
+  assert.equal(flashDuration(0), 0);
+  assert.ok(flashDuration(1) > 4 && flashDuration(1) < 5);
+  assert.ok(selfFlash(2, true) > selfFlash(2, false));
+  assert.equal(selfFlash(9, true), 0);
+});
+
+test('бросок: точка падения, полёт, положение людей на полу', () => {
+  assert.ok(Math.abs(throwDistance(0, 4) - 3.68) < 0.01, 'к ногам цели под прицелом');
+  assert.equal(throwDistance(0.2, null), 8, 'прицел выше горизонта — далеко');
+  assert.ok(Math.abs(throwDistance(-Math.PI / 4, null) - 1.35) < 0.01, 'в пол под 45° — на высоту глаз');
+  assert.equal(throwDistance(-1.5, null), 1, 'под ноги — не ближе метра');
+  const start = { x: 0.1, y: -0.2, z: -0.4 }, land = { x: 0, y: -1.32, z: -5 };
+  const T = flightTime(5);
+  const v = launchVelocity(start, land, T);
+  const at = (t) => ({ x: start.x + v.x * t, y: start.y + v.y * t - 4.9 * t * t, z: start.z + v.z * t });
+  const p = at(T);
+  assert.ok(Math.abs(p.x - land.x) < 1e-9 && Math.abs(p.y - land.y) < 1e-9 && Math.abs(p.z - land.z) < 1e-9);
+  assert.ok(at(T / 2).y > start.y, 'летит дугой');
+  // человек в центре кадра — прямо по направлению взгляда; правее — смещён вправо (по часовой)
+  const h = { x: 0, z: -1 };
+  const c = groundPos(h, 0, 500, 3);
+  assert.ok(Math.abs(c.x) < 1e-9 && Math.abs(c.z + 3) < 1e-9);
+  const r = groundPos(h, 500, 500, 3);
+  assert.ok(r.x > 2 && r.z < -2, `правее: ${JSON.stringify(r)}`);
+});
+
+function matchHost(n = 3) {
+  const h = makeHost();
+  const ids = ['A', 'B', 'C', 'D'].slice(0, n);
+  ids.forEach((u) => h.host.join(u, u));
+  h.host.handle('A', { t: 'start' });
+  h.advance(5000); // защита после старта прошла
+  return h;
+}
+
+test('нож: урон 110, два удара выбивают, больше 110 не бывает', () => {
+  const { host, last } = matchHost(2);
+  host.handle('A', { t: 'hit', target: 'B', dmg: 400, zone: 'head', weapon: KNIFE.name });
+  assert.equal(last('hit').dmg, KNIFE.dmg);
+  assert.equal(host.players.get('B').hp, 200 - KNIFE.dmg);
+  host.handle('A', { t: 'hit', target: 'B', dmg: KNIFE.dmg, zone: 'body', weapon: KNIFE.name });
+  assert.equal(last('kill').victim, 'B');
+  assert.equal(last('kill').weapon, 'Нож');
+});
+
+test('гранаты: запас, предупреждение, вспышка один раз, чужой id не принимается', () => {
+  const { host, out, advance, last } = matchHost(3);
+  host.handle('A', { t: 'nade', id: 'f1', kind: 'flash', warn: ['B', 'A', 'B'] });
+  const warns = out.filter((o) => o.msg.t === 'nadeWarn');
+  assert.deepEqual(warns.map((o) => o.to), ['B'], 'предупреждаем один раз и не себя');
+  host.handle('A', { t: 'fx', id: 'f1', kind: 'flash', targets: [{ uid: 'B', k: 0.8 }, { uid: 'A', k: 1 }, { uid: 'C', k: 0 }, { uid: 'Z', k: 1 }] });
+  let fx = out.filter((o) => o.msg.t === 'fx');
+  assert.equal(fx.length, 1);
+  assert.equal(fx[0].msg.target, 'B');
+  assert.equal(fx[0].msg.ms, Math.round(flashDuration(0.8) * 1000));
+  host.handle('A', { t: 'fx', id: 'f1', kind: 'flash', targets: [{ uid: 'B', k: 1 }] });
+  assert.equal(out.filter((o) => o.msg.t === 'fx').length, 1, 'повтор той же вспышки не проходит');
+  host.handle('B', { t: 'fx', id: 'f1', kind: 'flash', targets: [{ uid: 'C', k: 1 }] });
+  host.handle('A', { t: 'fx', id: 'nope', kind: 'flash', targets: [{ uid: 'C', k: 1 }] });
+  assert.equal(out.filter((o) => o.msg.t === 'fx').length, 1, 'чужая или несуществующая граната');
+  // запас: 2 флешки
+  host.handle('A', { t: 'nade', id: 'f2', kind: 'flash' });
+  host.handle('A', { t: 'nade', id: 'f3', kind: 'flash' });
+  host.handle('A', { t: 'fx', id: 'f3', kind: 'flash', targets: [{ uid: 'C', k: 1 }] });
+  assert.equal(out.filter((o) => o.msg.t === 'fx').length, 1, 'третьей флешки нет');
+  // поздний отчёт не принимается
+  advance(7000);
+  host.handle('A', { t: 'fx', id: 'f2', kind: 'flash', targets: [{ uid: 'C', k: 1 }] });
+  assert.equal(out.filter((o) => o.msg.t === 'fx').length, 1);
+  assert.equal(last('fx').target, 'B');
+});
+
+test('дым: по тем, кто в облаке, пули не проходят, нож проходит; после смерти запас обновляется', () => {
+  const { host, out, advance, last } = matchHost(3);
+  host.handle('A', { t: 'nade', id: 's1', kind: 'smoke' });
+  host.handle('A', { t: 'nade', id: 's2', kind: 'smoke' });
+  host.handle('A', { t: 'fx', id: 's2', kind: 'smoke', targets: [{ uid: 'B', k: 1 }] });
+  assert.equal(out.filter((o) => o.msg.t === 'fx').length, 0, 'вторая дымовая не выдана');
+  host.handle('A', { t: 'fx', id: 's1', kind: 'smoke', targets: [{ uid: 'B', k: 1 }, { uid: 'A', k: 1 }] });
+  assert.equal(out.filter((o) => o.msg.t === 'fx').length, 2, 'дым можно и на себя');
+  host.handle('C', { t: 'hit', target: 'B', dmg: 30, zone: 'body', weapon: 'VX-9' });
+  assert.equal(host.players.get('B').hp, 200);
+  assert.deepEqual(last('blocked'), { t: 'blocked', target: 'B', reason: 'smoke' });
+  host.handle('C', { t: 'hit', target: 'B', dmg: 110, zone: 'body', weapon: KNIFE.name });
+  assert.equal(host.players.get('B').hp, 90);
+  // дым подтверждается раз в секунду; без подтверждения через 2,6 с цель снова видна
+  advance(3000);
+  host.handle('C', { t: 'hit', target: 'B', dmg: 30, zone: 'body', weapon: 'VX-9' });
+  assert.equal(host.players.get('B').hp, 60);
+  // гибель и возрождение — запас снова полный
+  host.handle('C', { t: 'hit', target: 'A', dmg: 200, zone: 'head', weapon: 'VX-9' });
+  assert.equal(host.players.get('A').nades.smoke, 0);
+  advance(7000);
+  host.tick();
+  assert.equal(host.players.get('A').alive, true);
+  assert.deepEqual(host.players.get('A').nades, { flash: 2, smoke: 1 });
 });

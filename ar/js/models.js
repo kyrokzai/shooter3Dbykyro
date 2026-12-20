@@ -2,6 +2,7 @@
 // Оси: +X вправо, +Y вверх, −Z — направление ствола. Начало координат ≈ спусковой крючок.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from '../vendor/three/addons/RoundedBoxGeometry.js';
+import { gripSocket } from './arms.js';
 
 export function makeMaterials() {
   const std = (o) => new THREE.MeshStandardMaterial(o);
@@ -16,7 +17,14 @@ export function makeMaterials() {
     lensDark: std({ color: 0x0a1a24, metalness: 1.0, roughness: 0.05, envMapIntensity: 2.5 }),
     glove: std({ color: 0x2c2a27, metalness: 0.0, roughness: 0.88 }),
     glovePad: std({ color: 0x45413b, metalness: 0.0, roughness: 0.95 }),
-    sleeve: std({ color: 0x2a2e33, metalness: 0.0, roughness: 0.95 }),
+    gloveTip: std({ color: 0x3a3631, metalness: 0.0, roughness: 0.92 }),
+    sleeve: std({ color: 0x4a4d3c, metalness: 0.0, roughness: 0.96 }),
+    sleeveDark: std({ color: 0x33352a, metalness: 0.0, roughness: 0.96 }),
+    blade: std({ color: 0xb9bec6, metalness: 1.0, roughness: 0.22 }),
+    flashBody: std({ color: 0x2f3338, metalness: 0.35, roughness: 0.55 }),
+    smokeBody: std({ color: 0x5b6150, metalness: 0.15, roughness: 0.7 }),
+    blue: std({ color: 0x3d8bff, metalness: 0.2, roughness: 0.45 }),
+    white: std({ color: 0xe8e8e2, metalness: 0.05, roughness: 0.6 }),
     brass: std({ color: 0xd3a64a, metalness: 1.0, roughness: 0.28 }),
     dot: new THREE.MeshBasicMaterial({ color: 0xff2238 }),
   };
@@ -50,15 +58,13 @@ function at(mesh, x, y, z, rx = 0, ry = 0, rz = 0) {
   return mesh;
 }
 
-// Цилиндр между двумя точками (для предплечий)
-function limb(a, b, r1, r2, mat) {
-  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b);
-  const len = A.distanceTo(B);
-  const g = new THREE.CylinderGeometry(r2, r1, len, 20, 1);
-  const m = new THREE.Mesh(g, mat);
-  m.position.copy(A).add(B).multiplyScalar(0.5);
-  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize());
-  return m;
+// Вертикальная передняя рукоять под цевьём (за неё держится левая рука)
+function foregrip(group, M, z, yTop) {
+  group.add(at(rb(0.03, 0.012, 0.05, 0.004, M.dark), 0, yTop - 0.004, z));
+  const fg = new THREE.Mesh(new THREE.CylinderGeometry(0.0155, 0.0175, 0.085, 18), M.polymer);
+  group.add(at(fg, 0, yTop - 0.048, z + 0.004, -0.12));
+  for (let k = 0; k < 3; k++) group.add(at(new THREE.Mesh(new THREE.TorusGeometry(0.0168, 0.0018, 6, 18), M.black), 0, yTop - 0.03 - k * 0.018, z + 0.002 + k * 0.002, Math.PI / 2 - 0.12));
+  group.add(at(new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, 0.008, 18), M.accent), 0, yTop - 0.093, z + 0.01, -0.12));
 }
 
 function rail(group, M, y, z0, z1) {
@@ -128,31 +134,6 @@ function makeFlash(scale = 1) {
   return grp;
 }
 
-// ---------- Руки ----------
-function rightHand(M, grip, tilt) {
-  // grip: [x,y,z] центр рукояти
-  const g = new THREE.Group();
-  const [x, y, z] = grip;
-  g.add(at(rb(0.062, 0.078, 0.07, 0.024, M.glove), x + 0.01, y - 0.004, z + 0.012, tilt, 0, 0));
-  g.add(at(rb(0.02, 0.07, 0.06, 0.009, M.glovePad), x - 0.026, y - 0.006, z - 0.004, tilt, 0, 0)); // пальцы слева
-  g.add(at(rb(0.018, 0.02, 0.058, 0.008, M.glove), x + 0.028, y + 0.036, z - 0.02, 0.15, 0, 0));  // большой палец
-  g.add(at(rb(0.014, 0.014, 0.045, 0.006, M.glove), x - 0.012, y + 0.028, z - 0.062, 0.35, 0, 0)); // указательный
-  g.add(at(rb(0.07, 0.03, 0.07, 0.012, M.glovePad), x + 0.012, y - 0.05, z + 0.03, tilt, 0, 0));    // манжета
-  g.add(limb([x + 0.014, y - 0.05, z + 0.04], [x + 0.17, y - 0.31, z + 0.36], 0.036, 0.046, M.sleeve));
-  return g;
-}
-
-function leftHandUnder(M, at3, width = 0.068) {
-  const g = new THREE.Group();
-  const [x, y, z] = at3;
-  g.add(at(rb(width + 0.02, 0.04, 0.085, 0.018, M.glove), x, y - 0.03, z));
-  g.add(at(rb(0.014, 0.05, 0.08, 0.007, M.glovePad), x + width / 2 + 0.006, y - 0.005, z, 0, 0, -0.08)); // пальцы справа
-  g.add(at(rb(0.016, 0.03, 0.07, 0.007, M.glove), x - width / 2 - 0.006, y - 0.002, z + 0.01, 0, 0, 0.12)); // большой
-  g.add(at(rb(0.07, 0.03, 0.06, 0.012, M.glovePad), x - 0.01, y - 0.06, z + 0.06));
-  g.add(limb([x - 0.01, y - 0.06, z + 0.06], [x - 0.24, y - 0.28, z + 0.36], 0.034, 0.046, M.sleeve));
-  return g;
-}
-
 // ---------- Оружие ----------
 function buildRifle(M) {
   const g = new THREE.Group();
@@ -163,6 +144,7 @@ function buildRifle(M) {
   g.add(at(rb(0.068, 0.07, 0.35, 0.014, M.polymer), 0, 0.038, -0.345));
   for (const s of [-1, 1]) for (let k = 0; k < 4; k++) g.add(at(box(0.004, 0.014, 0.045, M.black), s * 0.034, 0.03, -0.24 - k * 0.07));
   g.add(at(rb(0.07, 0.072, 0.014, 0.006, M.accent), 0, 0.038, -0.512));
+  foregrip(g, M, -0.36, 0.003);
   g.add(at(cylZ(0.0115, 0.0115, 0.14, M.dark), 0, 0.04, -0.59));
   g.add(at(cylZ(0.019, 0.019, 0.075, M.dark), 0, 0.04, -0.69));
   for (const z of [-0.672, -0.698]) g.add(at(box(0.04, 0.005, 0.01, M.black), 0, 0.04, z));
@@ -198,12 +180,14 @@ function buildRifle(M) {
   const eject = new THREE.Object3D(); eject.position.set(0.03, 0.05, -0.03); g.add(eject);
   const flash = makeFlash(1); muzzle.add(flash);
 
-  g.add(rightHand(M, [0, -0.065, 0.055], -0.38));
-  g.add(leftHandUnder(M, [0, 0.01, -0.37]));
-
   return {
     group: g, mag, muzzle, eject, flash, sight: new THREE.Vector3(0, SY, SZ),
-    hip: { pos: [0.13, -0.19, -0.46], rot: [0.1, 0.22, 0.06] }, adsDist: 0.27, shell: 0.022,
+    hip: { pos: [0.11, -0.145, -0.5], rot: [0.06, 0.13, 0.08] }, adsDist: 0.27, shell: 0.022,
+    sockets: {
+      gripR: gripSocket([0, -0.066, 0.056], [0, 0.97, 0.22], [0.96, 0, 0.28]),
+      supportL: gripSocket([0, -0.042, -0.354], [0, 0.97, 0.18], [0.96, 0, -0.2], { left: true, r: 0.031, pose: 'wrap' }),
+      magL: gripSocket([0, -0.115, -0.062], [0, 0.95, 0.3], [1, 0, 0.15], { left: true, r: 0.036, pose: 'mag' }),
+    },
   };
 }
 
@@ -213,6 +197,7 @@ function buildSniper(M) {
   g.add(at(rb(0.058, 0.045, 0.4, 0.01, M.tan), 0, 0.005, -0.12));
   g.add(at(rb(0.062, 0.062, 0.3, 0.014, M.tan), 0, 0.035, -0.44));
   for (const s of [-1, 1]) for (let k = 0; k < 3; k++) g.add(at(box(0.004, 0.012, 0.05, M.black), s * 0.031, 0.03, -0.35 - k * 0.08));
+  foregrip(g, M, -0.42, 0.004);
   g.add(at(cylZ(0.012, 0.015, 0.42, M.dark), 0, 0.045, -0.75));
   g.add(at(rb(0.034, 0.03, 0.08, 0.006, M.dark), 0, 0.045, -0.99));
   for (const z of [-0.97, -0.99, -1.01]) g.add(at(box(0.036, 0.006, 0.008, M.black), 0, 0.045, z));
@@ -227,9 +212,18 @@ function buildSniper(M) {
   g.add(at(rb(0.05, 0.09, 0.24, 0.012, M.tan), 0, 0.01, 0.27));
   g.add(at(rb(0.046, 0.02, 0.12, 0.006, M.polymer), 0, 0.065, 0.25));
   g.add(at(rb(0.054, 0.12, 0.02, 0.006, M.polymer), 0, 0.0, 0.4));
-  // затвор
-  g.add(at(new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0055, 0.05, 12), M.metal), 0.045, 0.05, 0.06, 0, 0, Math.PI / 2 - 0.4));
-  g.add(at(new THREE.Mesh(new THREE.SphereGeometry(0.012, 16, 12), M.accent), 0.07, 0.04, 0.06));
+  // затвор (рукоять поворачивается вверх и ходит назад)
+  const bolt = new THREE.Group();
+  bolt.position.set(0.026, 0.05, 0.06);
+  const boltArm = new THREE.Group();
+  bolt.add(boltArm);
+  boltArm.add(at(new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0055, 0.05, 12), M.metal), 0.019, -0.006, 0, 0, 0, Math.PI / 2 - 0.4));
+  boltArm.add(at(new THREE.Mesh(new THREE.SphereGeometry(0.012, 16, 12), M.accent), 0.044, -0.016, 0));
+  const knob = new THREE.Object3D();
+  knob.position.set(0.044, -0.016, 0);
+  boltArm.add(knob);
+  bolt.add(at(cylZ(0.011, 0.011, 0.05, M.metal), -0.002, 0, 0));
+  g.add(bolt);
   rail(g, M, 0.077, 0.1, -0.2);
   // прицел
   const SY = 0.128;
@@ -248,25 +242,29 @@ function buildSniper(M) {
   const eject = new THREE.Object3D(); eject.position.set(0.03, 0.05, 0.0); g.add(eject);
   const flash = makeFlash(1.5); muzzle.add(flash);
 
-  g.add(rightHand(M, [0, -0.06, 0.07], -0.38));
-  g.add(leftHandUnder(M, [0, 0.008, -0.42], 0.062));
-
   return {
-    group: g, mag, muzzle, eject, flash, sight: new THREE.Vector3(0, SY, 0.14),
-    hip: { pos: [0.15, -0.21, -0.6], rot: [0.07, 0.16, 0.04] }, adsDist: 0.2, shell: 0.03,
+    group: g, mag, muzzle, eject, flash, bolt, boltArm, knob, sight: new THREE.Vector3(0, SY, 0.14),
+    hip: { pos: [0.125, -0.158, -0.61], rot: [0.05, 0.11, 0.07] }, adsDist: 0.2, shell: 0.03,
+    sockets: {
+      gripR: gripSocket([0, -0.061, 0.071], [0, 0.97, 0.22], [0.96, 0, 0.28]),
+      supportL: gripSocket([0, -0.041, -0.414], [0, 0.97, 0.18], [0.96, 0, -0.2], { left: true, r: 0.031, pose: 'wrap' }),
+      magL: gripSocket([0, -0.075, -0.06], [0, 0.95, 0.3], [1, 0, 0.15], { left: true, r: 0.04, pose: 'mag' }),
+    },
   };
 }
 
 function buildPistol(M) {
   const g = new THREE.Group();
-  g.add(at(rb(0.032, 0.036, 0.2, 0.005, M.metal), 0, 0.05, -0.05));
-  for (const s of [-1, 1]) for (let k = 0; k < 5; k++) g.add(at(box(0.002, 0.024, 0.004, M.dark), s * 0.0162, 0.05, 0.035 - k * 0.008));
-  g.add(at(box(0.002, 0.006, 0.08, M.accent), 0.0162, 0.04, -0.1));
+  const slide = new THREE.Group();
+  g.add(slide);
+  slide.add(at(rb(0.032, 0.036, 0.2, 0.005, M.metal), 0, 0.05, -0.05));
+  for (const s of [-1, 1]) for (let k = 0; k < 5; k++) slide.add(at(box(0.002, 0.024, 0.004, M.dark), s * 0.0162, 0.05, 0.035 - k * 0.008));
+  slide.add(at(box(0.002, 0.006, 0.08, M.accent), 0.0162, 0.04, -0.1));
   g.add(at(rb(0.03, 0.026, 0.17, 0.005, M.polymer), 0, 0.02, -0.045));
   g.add(at(cylZ(0.008, 0.008, 0.012, M.dark), 0, 0.05, -0.153));
-  g.add(at(box(0.006, 0.008, 0.008, M.dark), 0, 0.072, -0.14));
-  g.add(at(box(0.003, 0.003, 0.003, M.dot), 0, 0.0745, -0.136));
-  for (const s of [-1, 1]) g.add(at(box(0.009, 0.01, 0.01, M.dark), s * 0.009, 0.072, 0.04));
+  slide.add(at(box(0.006, 0.008, 0.008, M.dark), 0, 0.072, -0.14));
+  slide.add(at(box(0.003, 0.003, 0.003, M.dot), 0, 0.0745, -0.136));
+  for (const s of [-1, 1]) slide.add(at(box(0.009, 0.01, 0.01, M.dark), s * 0.009, 0.072, 0.04));
   g.add(at(box(0.006, 0.005, 0.055, M.polymer), 0, -0.014, -0.04));
   g.add(at(rb(0.006, 0.022, 0.007, 0.002, M.metal), 0, -0.002, -0.03, 0.25));
   const mag = new THREE.Group();
@@ -279,20 +277,77 @@ function buildPistol(M) {
   const eject = new THREE.Object3D(); eject.position.set(0.02, 0.06, -0.02); g.add(eject);
   const flash = makeFlash(0.75); muzzle.add(flash);
 
-  g.add(rightHand(M, [0, -0.04, 0.03], -0.28));
-  // левая рука обхватывает правую
-  const lh = new THREE.Group();
-  lh.add(at(rb(0.03, 0.075, 0.075, 0.014, M.glove), -0.032, -0.05, 0.02, -0.28));
-  lh.add(at(rb(0.06, 0.02, 0.06, 0.009, M.glovePad), -0.008, -0.02, -0.01, -0.1));
-  lh.add(limb([-0.035, -0.09, 0.05], [-0.2, -0.3, 0.34], 0.036, 0.046, M.sleeve));
-  g.add(lh);
-
   return {
-    group: g, mag, muzzle, eject, flash, sight: new THREE.Vector3(0, 0.075, 0.04),
+    group: g, mag, muzzle, eject, flash, slide, sight: new THREE.Vector3(0, 0.075, 0.04),
     hip: { pos: [0.11, -0.13, -0.36], rot: [0.1, 0.28, 0.06] }, adsDist: 0.33, shell: 0.017,
+    sockets: {
+      gripR: gripSocket([0, -0.04, 0.031], [0, 0.96, 0.27], [0.96, 0, 0.28]),
+      supportL: gripSocket([-0.018, -0.052, 0.03], [0, 0.96, 0.27], [0.9, 0, -0.42], { left: true, r: 0.05, depth: 0.085, pose: 'wrap' }),
+      magL: gripSocket([0, -0.105, 0.05], [0, 0.95, 0.3], [1, 0, 0.15], { left: true, r: 0.032, pose: 'mag' }),
+    },
   };
 }
 
 export function buildWeaponModels(M) {
   return { rifle: buildRifle(M), sniper: buildSniper(M), pistol: buildPistol(M) };
+}
+
+// ---------- Нож ----------
+// Рукоять вдоль +Y (по оси «большой палец» кисти), клинок продолжает её вверх.
+export function buildKnife(M) {
+  const g = new THREE.Group();
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.011);
+  s.lineTo(0.105, -0.011);
+  s.quadraticCurveTo(0.14, -0.008, 0.158, 0.006);
+  s.lineTo(0.118, 0.0105);
+  s.lineTo(0.0, 0.0105);
+  s.lineTo(0, -0.011);
+  const bg = new THREE.ExtrudeGeometry(s, { depth: 0.0024, bevelEnabled: true, bevelThickness: 0.0011, bevelSize: 0.0012, bevelSegments: 2, curveSegments: 10 });
+  bg.translate(0, 0, -0.0012);
+  bg.rotateZ(Math.PI / 2);
+  const blade = new THREE.Mesh(bg, M.blade);
+  blade.position.y = 0.064;
+  g.add(blade);
+  g.add(at(box(0.0026, 0.1, 0.0035, M.dark), 0.0, 0.11, 0.0)); // дол
+  g.add(at(rb(0.05, 0.01, 0.016, 0.004, M.dark), 0, 0.058, 0));    // гарда
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.0125, 0.0135, 0.11, 18), M.polymer);
+  g.add(handle);
+  for (let k = 0; k < 5; k++) g.add(at(new THREE.Mesh(new THREE.TorusGeometry(0.0132, 0.0016, 6, 18), M.black), 0, -0.04 + k * 0.02, 0, Math.PI / 2));
+  g.add(at(rb(0.03, 0.014, 0.03, 0.006, M.accent), 0, -0.06, 0)); // навершие
+  g.scale.setScalar(1);
+  return g;
+}
+
+// ---------- Гранаты ----------
+// kind: 'flash' | 'smoke'. Ось корпуса — Y. pin — кольцо чеки (улетает при выдёргивании).
+export function buildGrenade(M, kind) {
+  const g = new THREE.Group();
+  const flash = kind === 'flash';
+  const r = flash ? 0.023 : 0.026, h = flash ? 0.1 : 0.11;
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 24), flash ? M.flashBody : M.smokeBody);
+  g.add(body);
+  if (flash) {
+    for (let k = 0; k < 3; k++) for (let a = 0; a < 6; a++) {
+      const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.004, 10), M.black);
+      const ang = (a / 6) * Math.PI * 2 + k * 0.5;
+      hole.position.set(Math.cos(ang) * r, -0.03 + k * 0.028, Math.sin(ang) * r);
+      hole.rotation.set(0, -ang, Math.PI / 2);
+      g.add(hole);
+    }
+    g.add(at(new THREE.Mesh(new THREE.CylinderGeometry(r + 0.0008, r + 0.0008, 0.012, 24), M.blue), 0, 0.03, 0));
+  } else {
+    g.add(at(new THREE.Mesh(new THREE.CylinderGeometry(r + 0.0008, r + 0.0008, 0.016, 24), M.white), 0, 0.02, 0));
+    g.add(at(new THREE.Mesh(new THREE.CylinderGeometry(r * 0.6, r * 0.6, 0.004, 16), M.black), 0, -h / 2 - 0.001, 0));
+  }
+  // запал, рычаг, чека
+  g.add(at(new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.022, 16), M.metal), 0, h / 2 + 0.01, 0));
+  const spoon = at(rb(0.012, 0.08, 0.005, 0.002, M.metal), 0, h / 2 - 0.02, r + 0.004, 0.08);
+  g.add(spoon);
+  const pin = new THREE.Group();
+  pin.add(at(new THREE.Mesh(new THREE.TorusGeometry(0.012, 0.0019, 8, 22), M.metal), 0.022, 0, 0, 0, Math.PI / 2));
+  pin.add(at(new THREE.Mesh(new THREE.CylinderGeometry(0.0013, 0.0013, 0.03, 6), M.metal), 0.006, 0, 0, 0, 0, Math.PI / 2));
+  pin.position.set(0, h / 2 + 0.008, 0);
+  g.add(pin);
+  return { group: g, pin, spoon };
 }

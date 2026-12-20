@@ -1,10 +1,15 @@
 // Авторитетная логика матча. Работает на телефоне создателя комнаты.
 // Без DOM и сети — только сообщения, поэтому тестируется в Node.
+import { NADES, KNIFE, flashDuration } from './tactical.js';
 
 export const DEFAULT_SETTINGS = { durationMin: 5, killLimit: 10, maxHp: 200, respawnSec: 6, protectSec: 2 };
 const LIMITS = { durationMin: [1, 30], killLimit: [1, 100] };
 const MAX_PLAYERS = 8;
 const MAX_HIT = 400;
+const SMOKE_MS = 2600;           // сколько держится «в дыму» после последнего подтверждения
+const FX_WINDOW = { flash: 6000, smoke: 22000 };
+
+const freshNades = () => Object.fromEntries(Object.entries(NADES).map(([k, n]) => [k, n.count]));
 
 export class HostLogic {
   constructor({ hostUid, send, broadcast, now = () => Date.now() }) {
@@ -25,7 +30,7 @@ export class HostLogic {
     if (!p) {
       const active = [...this.players.values()].filter((x) => x.connected).length;
       if (active >= MAX_PLAYERS) return { ok: false, reason: 'full' };
-      p = { uid, name: '', sig: null, ready: false, hp: this.settings.maxHp, kills: 0, deaths: 0, dmg: 0, hits: 0, alive: true, respawnAt: 0, protectedUntil: 0, connected: true, lastSeen: this.now() };
+      p = { uid, name: '', sig: null, ready: false, hp: this.settings.maxHp, kills: 0, deaths: 0, dmg: 0, hits: 0, alive: true, respawnAt: 0, protectedUntil: 0, connected: true, lastSeen: this.now(), nades: freshNades(), throws: new Map(), smokedUntil: 0 };
       this.players.set(uid, p);
     }
     p.name = cleanName(name) || 'Игрок';
@@ -64,6 +69,8 @@ export class HostLogic {
       case 'start': if (uid === this.hostUid) this.start(); return;
       case 'toLobby': if (uid === this.hostUid) this.toLobby(); return;
       case 'hit': this.onHit(p, msg); return;
+      case 'nade': this.onNade(p, msg); return;
+      case 'fx': this.onFx(p, msg); return;
       default: return;
     }
   }
@@ -84,7 +91,7 @@ export class HostLogic {
     if (!this.canStart()) return false;
     for (const [uid, p] of this.players) if (!p.connected) this.players.delete(uid);
     for (const p of this.players.values()) {
-      Object.assign(p, { hp: this.settings.maxHp, kills: 0, deaths: 0, dmg: 0, hits: 0, alive: true, respawnAt: 0, protectedUntil: this.now() + this.settings.protectSec * 1000 });
+      Object.assign(p, { hp: this.settings.maxHp, kills: 0, deaths: 0, dmg: 0, hits: 0, alive: true, respawnAt: 0, protectedUntil: this.now() + this.settings.protectSec * 1000, nades: freshNades(), throws: new Map(), smokedUntil: 0 });
     }
     this.phase = 'match';
     this.endsAt = this.now() + this.settings.durationMin * 60000;
@@ -104,8 +111,14 @@ export class HostLogic {
     const target = this.players.get(msg.target);
     if (!target || target === shooter || !target.connected || !target.alive) return;
     if (this.now() < target.protectedUntil) return;
+    const melee = msg.weapon === KNIFE.name;
+    // сквозь дым не видно: попадания из оружия по тем, кто в облаке, не засчитываются (нож — можно)
+    if (!melee && this.now() < target.smokedUntil) {
+      this.send(shooter.uid, { t: 'blocked', target: target.uid, reason: 'smoke' });
+      return;
+    }
     const zone = ['head', 'body', 'limb'].includes(msg.zone) ? msg.zone : 'body';
-    const dmg = Math.round(Math.min(MAX_HIT, Math.max(1, Number(msg.dmg) || 0)));
+    const dmg = Math.round(Math.min(melee ? KNIFE.dmg : MAX_HIT, Math.max(1, Number(msg.dmg) || 0)));
     const applied = Math.min(dmg, target.hp);
     target.hp -= applied;
     shooter.dmg += applied;
@@ -122,6 +135,52 @@ export class HostLogic {
     }
   }
 
+  // Бросок гранаты: проверка запаса, предупреждение тем, кого может задеть
+  onNade(p, msg) {
+    if (this.phase !== 'match' || !p.alive) return;
+    const kind = msg.kind;
+    if (!NADES[kind] || !(p.nades[kind] > 0)) return;
+    const id = String(msg.id || '').slice(0, 40);
+    if (!id || p.throws.has(id)) return;
+    p.nades[kind]--;
+    const now = this.now();
+    for (const [k, v] of p.throws) if (now - v.at > 30000) p.throws.delete(k);
+    p.throws.set(id, { kind, at: now, done: false });
+    const warn = Array.isArray(msg.warn) ? msg.warn.slice(0, 8) : [];
+    for (const uid of new Set(warn)) {
+      const t = this.players.get(uid);
+      if (t && t !== p && t.connected && t.alive) this.send(uid, { t: 'nadeWarn', from: p.uid, kind });
+    }
+  }
+
+  // Срабатывание гранаты: кого и насколько задело (оценивает телефон бросившего)
+  onFx(p, msg) {
+    if (this.phase !== 'match') return;
+    const kind = msg.kind;
+    const th = p.throws.get(String(msg.id || ''));
+    if (!th || th.kind !== kind) return;
+    const now = this.now();
+    if (now - th.at > FX_WINDOW[kind]) return;
+    if (kind === 'flash') { if (th.done) return; th.done = true; }
+    const list = Array.isArray(msg.targets) ? msg.targets.slice(0, 8) : [];
+    const seen = new Set();
+    for (const it of list) {
+      if (!it || seen.has(it.uid)) continue;
+      seen.add(it.uid);
+      const t = this.players.get(it.uid);
+      if (!t || !t.connected || !t.alive) continue;
+      const k = Math.round(Math.max(0, Math.min(1, Number(it.k) || 0)) * 100) / 100;
+      if (k <= 0) continue;
+      if (kind === 'flash') {
+        if (t === p || now < t.protectedUntil) continue;
+        this.broadcast({ t: 'fx', kind, from: p.uid, target: t.uid, k, ms: Math.round(flashDuration(k) * 1000) });
+      } else {
+        t.smokedUntil = now + SMOKE_MS;
+        this.broadcast({ t: 'fx', kind, from: p.uid, target: t.uid, k, ms: SMOKE_MS });
+      }
+    }
+  }
+
   tick() {
     const now = this.now();
     if (this.phase !== 'match') return;
@@ -134,6 +193,8 @@ export class HostLogic {
         p.alive = true;
         p.hp = this.settings.maxHp;
         p.protectedUntil = now + this.settings.protectSec * 1000;
+        p.nades = freshNades();
+        p.smokedUntil = 0;
         this.broadcast({ t: 'respawn', uid: p.uid, hp: p.hp, protectMs: this.settings.protectSec * 1000 });
       }
     }

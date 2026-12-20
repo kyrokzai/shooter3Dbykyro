@@ -38,6 +38,9 @@
   </div>
   <div id="tags"></div>
   <div id="fx"></div>
+  <canvas id="afterimage"></canvas>
+  <div id="flash"></div>
+  <div id="fog"><i></i><i></i><i></i></div>
 
   <div id="crosshair"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i><b></b></div>
   <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
@@ -69,6 +72,10 @@
 
   <div id="center-msg"></div>
   <div id="banner"></div>
+  <div id="nade-warn" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4.5M12 17.2v.3"/></svg>
+    <span id="nade-warn-text">Граната рядом</span>
+  </div>
 
   <button id="btn-reload" class="ctl ctl-sm" aria-label="Перезарядка">
     <svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.05-4.95"/><path d="M19 4v4h-4"/></svg>
@@ -80,6 +87,20 @@
   <button id="btn-swap" class="ctl ctl-sm ctl-wide" aria-label="Сменить оружие">
     <svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg>
     <span id="swap-name">P-17</span>
+  </button>
+  <button id="btn-knife" class="ctl ctl-sm" aria-label="Нож">
+    <svg viewBox="0 0 24 24"><path d="M5 19l4.5-4.5M8 16.2l-2.2-2.2M9.2 14.6 19.5 4.3c.4 2.9-.6 6.2-3.6 8.6l-4.4 3.9"/></svg>
+    <span>Нож</span>
+  </button>
+  <button id="btn-flash" class="ctl ctl-sm ctl-nade" aria-label="Светошумовая граната">
+    <svg viewBox="0 0 24 24"><rect x="8" y="7" width="8" height="13" rx="2"/><path d="M10 7V5h4v2M14 5l3-1.5"/><path d="M8 11h8"/></svg>
+    <span>Флеш</span>
+    <b class="cnt" id="cnt-flash">2</b>
+  </button>
+  <button id="btn-smoke" class="ctl ctl-sm ctl-nade" aria-label="Дымовая граната">
+    <svg viewBox="0 0 24 24"><rect x="8" y="9" width="8" height="11" rx="2"/><path d="M10 9V7h4v2"/><path d="M9 4.5c1-1.2 2.4-1.2 3.4 0s2.4 1.2 3.4 0"/></svg>
+    <span>Дым</span>
+    <b class="cnt" id="cnt-smoke">1</b>
   </button>
   <button id="btn-fire" class="ctl ctl-fire" aria-label="Огонь">
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="8"/></svg>
@@ -115,6 +136,10 @@
       </div>
       <h1>Dark Arena <em>AR</em></h1>
       <p class="tagline">Лазертаг через камеру телефона. Наводите прицел на друга в реальной комнате и жмите «Огонь».</p>
+      <button id="btn-install" class="btn small hint-btn" hidden>
+        <svg class="ios-share" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11v9h12v-9"/></svg>
+        Убрать панели Safari
+      </button>
     </div>
 
     <div class="card">
@@ -132,6 +157,7 @@
 
     <button id="btn-training" class="btn ghost">Тренировка в одиночку</button>
 
+
     <details class="howto">
       <summary>Как играть</summary>
       <ol>
@@ -139,6 +165,8 @@
         <li>Один создаёт комнату, остальные вводят её код.</li>
         <li>Каждый нажимает «Подготовить камеру». Если игроков трое и больше — ещё «Сканировать одежду», и лучше быть в разной одежде.</li>
         <li>Создатель комнаты начинает матч. Держите телефон горизонтально, ловите соперника в прицел — попадание засчитывается, когда прицел на человеке. В голову — двойной урон.</li>
+        <li>Нож — удар вплотную (до 2 м), два удара выбивают. Светошумовая граната ослепляет и глушит тех, кто рядом с местом взрыва. Дымовая закрывает облаком: по тем, кто внутри, пули не проходят, а сами они ничего не видят. Граната летит туда, куда смотрит прицел: на человека — к его ногам, в пол — ближе.</li>
+        <li>На iPhone панели Safari убираются только так: «Поделиться» → «На экран Домой», затем запуск с иконки.</li>
       </ol>
       <p class="muted">Играйте в помещении без хрупких предметов, не бегайте по лестницам и не наводите телефон на посторонних.</p>
     </details>
@@ -240,6 +268,19 @@
   <div class="spinner"></div>
   <div id="loading-text">Загрузка…</div>
   <div class="progress"><i id="loading-bar"></i></div>
+</div>
+
+<div id="install-sheet" hidden>
+  <div class="sheet">
+    <div class="sheet-title">На весь экран на iPhone</div>
+    <p>Сайт в Safari не может сам скрыть адресную строку и вкладки. На весь экран игра открывается, если добавить её на экран «Домой»:</p>
+    <ol>
+      <li>Нажмите <svg class="ios-share" viewBox="0 0 24 24" aria-label="Поделиться"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11v9h12v-9"/></svg> «Поделиться» в панели Safari.</li>
+      <li>Выберите «На экран Домой» и нажмите «Добавить».</li>
+      <li>Запускайте игру с новой иконки. Друзья входят по коду комнаты: ссылка-приглашение откроется в Safari.</li>
+    </ol>
+    <button id="btn-install-close" class="btn primary">Понятно</button>
+  </div>
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>

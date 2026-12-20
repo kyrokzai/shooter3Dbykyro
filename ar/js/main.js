@@ -8,6 +8,13 @@ import { Net, normalizeCode } from './net.js';
 import { WEAPONS, rollDamage } from './weapons.js';
 import { identify } from './signature.js';
 import { torsoSamplePoly } from './body.js';
+import * as THREE from 'three';
+import { Motion } from './motion.js';
+import { EYE } from './world.js';
+import {
+  KNIFE, NADES, estimateDistance, viewFovY, viewFocal, nadeStrength, flashDuration, groundPos,
+  throwDistance, launchVelocity, flightTime, selfFlash, SMOKE_SELF_R,
+} from './tactical.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -22,7 +29,15 @@ const cam = new Camera(video);
 const det = new Detector();
 const hud = new Hud();
 const sfx = new Sfx();
+const motion = new Motion();
+const IDQ = new THREE.Quaternion();
 let view = null;
+
+const freshNades = () => Object.fromEntries(Object.entries(NADES).map(([k, n]) => [k, n.count]));
+const hyp = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+
+// Датчики движения: iOS спрашивает разрешение только синхронно в нажатии
+function askMotion() { try { motion.request(); } catch {} }
 
 function getUid() {
   let id = sessionStorage.getItem('da_uid');
@@ -70,6 +85,11 @@ const S = {
   onTarget: false,
   zoom: 1,
   wakeLock: null,
+  nades: freshNades(),
+  nadeSeq: 0,
+  myNades: new Map(),     // свои гранаты в полёте и дымы: id → {kind, land, cands, ...}
+  lastKnife: 0,
+  smokeUntil: 0,          // я внутри облака дыма
 };
 
 // ================= Утилиты UI =================
@@ -131,6 +151,7 @@ function tryFullscreen() {
 function ensureView() {
   if (!view) {
     view = new View3D($('gl'));
+    view.motion = motion;
     view.setWeapon(weapon().id, false);
     view.resize(window.innerWidth, window.innerHeight);
   }
@@ -185,6 +206,7 @@ $('in-code').addEventListener('input', (e) => { e.target.value = normalizeCode(e
 $('btn-create').addEventListener('click', async () => {
   const name = readName();
   if (!name) return;
+  askMotion();
   sfx.unlock();
   tryFullscreen();
   loading('Создаю комнату…');
@@ -212,6 +234,7 @@ async function joinRoom() {
   if (!name) return;
   const code = normalizeCode($('in-code').value);
   if (code.length !== 4) { toast('Код комнаты — 4 символа'); return; }
+  askMotion();
   sfx.unlock();
   tryFullscreen();
   loading('Подключаюсь к комнате…');
@@ -240,6 +263,7 @@ function netErrorText(e) {
 }
 
 $('btn-training').addEventListener('click', async () => {
+  askMotion();
   sfx.unlock();
   tryFullscreen();
   loading('Включаю камеру и загружаю распознавание…', 0);
@@ -276,6 +300,7 @@ function leaveRoom(goMenu = true) {
   S.mode = null;
   S.isHost = false;
   S.players.clear();
+  clearWorld();
   S.lobby = { players: [], settings: {}, hostUid: null, phase: 'lobby' };
   $('pause').hidden = true;
   showScreen('menu');
@@ -304,6 +329,9 @@ function onNetMessage(msg) {
     case 'hit': onHitMsg(msg); break;
     case 'kill': onKillMsg(msg); break;
     case 'respawn': onRespawnMsg(msg); break;
+    case 'fx': onFxMsg(msg); break;
+    case 'nadeWarn': onNadeWarn(msg); break;
+    case 'blocked': if (msg.reason === 'smoke') hud.message(`${nameOf(msg.target)} в дыму — попадание не засчитано`, { ms: 1100 }); break;
     case 'end': showResults(msg); break;
     default: break;
   }
@@ -383,6 +411,7 @@ function renderLobby() {
 }
 
 $('btn-prep').addEventListener('click', async () => {
+  askMotion();
   if (S.prepared) return;
   sfx.unlock();
   const bar = document.querySelector('#step-cam .progress');
@@ -402,6 +431,7 @@ function sendSettings() {
 }
 
 $('btn-start').addEventListener('click', () => {
+  askMotion();
   sfx.unlock();
   tryFullscreen();
   S.net && S.net.send({ t: 'start' });
@@ -495,7 +525,12 @@ function resetLoadout() {
   S.trigger = false;
   S.ads = false;
   S.stats = { shots: 0, hits: 0, heads: 0 };
-  if (view) { view.cancelReload(); view.setAds(false); view.setWeapon(weapon().id, false); view.hidden = false; }
+  S.nades = freshNades();
+  S.smokeUntil = 0;
+  S.myNades.clear();
+  S.lastKnife = 0;
+  if (view) { view.cancelReload(); view.action = null; view.world.clear(); view.setAds(false); view.setWeapon(weapon().id, false); view.hidden = false; }
+  hud.setNades(S.mode === 'training' ? null : S.nades);
   hud.setWeapon(weapon(), nextWeapon());
   hud.setAmmo(S.ammo[0], weapon().mag);
   hud.setAimActive(false);
@@ -532,7 +567,7 @@ function startTraining() {
   S.mode = 'training';
   S.players.clear();
   S.me = { hp: TRAINING_HP, max: TRAINING_HP, alive: true, protectedUntil: 0, respawnAt: 0 };
-  S.training = { hp: TRAINING_HP, kills: 0, startedAt: performance.now() };
+  S.training = { hp: TRAINING_HP, kills: 0, startedAt: performance.now(), smokeUntil: 0 };
   resetLoadout();
   hud.reset();
   hud.setHp(S.me.hp, S.me.max);
@@ -611,6 +646,7 @@ function onKillMsg(msg) {
     S.me.hp = 0;
     S.me.respawnAt = performance.now() + msg.respawnMs;
     S.trigger = false;
+    S.smokeUntil = 0;
     setAds(false);
     hud.setHp(0, S.me.max);
     hud.message('');
@@ -631,7 +667,9 @@ function onRespawnMsg(msg) {
   S.me.protectedUntil = performance.now() + (msg.protectMs || 0);
   S.ammo = WEAPONS.map((w) => w.mag);
   S.reloadUntil = 0;
-  if (view) { view.cancelReload(); view.hidden = false; }
+  S.nades = freshNades();
+  hud.setNades(S.nades);
+  if (view) { view.cancelReload(); view.action = null; view.hidden = false; }
   hud.setAmmo(S.ammo[S.weaponIdx], weapon().mag);
   hud.setHp(S.me.hp, S.me.max);
   hud.death(false);
@@ -639,9 +677,16 @@ function onRespawnMsg(msg) {
   sfx.respawn();
 }
 
+function clearWorld() {
+  S.myNades.clear();
+  S.smokeUntil = 0;
+  if (view) { view.world.clear(); view.action = null; }
+}
+
 function showResults(msg) {
   S.inGame = false;
   S.trigger = false;
+  clearWorld();
   S.lastResult = msg;
   const r = msg.ranking || [];
   const mine = r.find((x) => x.uid === S.uid);
@@ -674,7 +719,7 @@ function setAds(on) {
 
 function startReload() {
   const w = weapon();
-  if (S.reloadUntil || S.ammo[S.weaponIdx] >= w.mag || !S.me.alive || (view && view.swap)) return;
+  if (S.reloadUntil || S.ammo[S.weaponIdx] >= w.mag || !S.me.alive || (view && (view.swap || view.action))) return;
   S.reloadUntil = performance.now() + w.reload * 1000;
   setAds(false);
   view && view.startReload(w.reload);
@@ -683,7 +728,7 @@ function startReload() {
 }
 
 function swapWeapon() {
-  if (!S.me.alive) return;
+  if (!S.me.alive || (view && view.action)) return;
   S.reloadUntil = 0;
   view && view.cancelReload();
   S.weaponIdx = (S.weaponIdx + 1) % WEAPONS.length;
@@ -697,7 +742,7 @@ function swapWeapon() {
 
 function tryFire(now) {
   const w = weapon();
-  if (!S.me.alive || S.reloadUntil || (view && view.swap)) return;
+  if (!S.me.alive || S.reloadUntil || (view && (view.swap || view.action))) return;
   if (now - S.lastShot < 60000 / w.rpm) return;
   if (!w.auto && S.firedThisPress) return;
   if (S.ammo[S.weaponIdx] <= 0) {
@@ -722,7 +767,7 @@ function tryFire(now) {
   const nx = 0.5 + (Math.cos(a) * r * H) / W, ny = 0.5 + Math.sin(a) * r;
   const tgt = det.targetAt(nx, ny, w.id === 'sniper' ? 0.006 : 0.014);
   const sx = nx * W, sy = ny * H;
-  if (tgt) onLocalHit(tgt, w, sx, sy);
+  if (tgt) applyHit(tgt, { dmg: rollDamage(w, tgt.zone), zone: tgt.zone, weapon: w.name }, sx, sy);
   else hud.puff(sx, sy);
 
   const left = S.ammo[S.weaponIdx];
@@ -730,12 +775,12 @@ function tryFire(now) {
   else if (left <= Math.ceil(w.mag * 0.2)) hud.message('Мало патронов', { warn: true, ms: 700 });
 }
 
-function resolveVictim(tgt) {
+function victimOf(body) {
   const opps = [...S.players.values()].filter((p) => p.uid !== S.uid && p.connected !== false);
   if (!opps.length) return null;
   if (opps.length === 1) return opps[0].uid;
   const alive = opps.filter((p) => p.alive);
-  const sig = det.signatureOf(tgt.body);
+  const sig = det.signatureOf(body);
   const withSig = opps.filter((p) => p.sig);
   if (sig && withSig.length) {
     const best = identify(sig, opps.map((p) => ({ uid: p.uid, sig: p.sig })));
@@ -744,24 +789,26 @@ function resolveVictim(tgt) {
   return alive.length === 1 ? alive[0].uid : null;
 }
 
-function onLocalHit(tgt, w, x, y) {
-  const dmg = rollDamage(w, tgt.zone);
-  const head = tgt.zone === 'head';
+// Попадание по человеку под прицелом: hit = {dmg, zone, weapon, melee}
+function applyHit(tgt, hit, x, y) {
+  const { dmg, zone, melee } = hit;
+  const head = zone === 'head';
+  const now = performance.now();
   if (S.mode === 'training') {
-    S.stats.hits++;
-    if (head) S.stats.heads++;
+    if (!melee && now < S.training.smokeUntil) { hud.message('Цель в дыму — не видно', { ms: 900 }); hud.puff(x, y); return; }
+    if (!melee) { S.stats.hits++; if (head) S.stats.heads++; }
     S.training.hp -= dmg;
     if (S.training.hp <= 0) {
       S.training.kills++;
       S.training.hp = TRAINING_HP;
-      hud.banner('Цель поражена', `${S.training.kills}`, head ? 'В голову' : '');
+      hud.banner('Цель поражена', `${S.training.kills}`, melee ? 'Ножом' : head ? 'В голову' : '');
       hud.hitmarker('kill');
       sfx.kill();
     } else hud.hitmarker(head ? 'head' : '');
-    const acc = Math.round((S.stats.hits / S.stats.shots) * 100);
-    hud.setScore(S.training.kills, 0, `целей · точность ${acc}%`, 0);
+    const acc = S.stats.shots ? Math.round((S.stats.hits / S.stats.shots) * 100) : null;
+    hud.setScore(S.training.kills, 0, acc == null ? 'целей поражено' : `целей · точность ${acc}%`, 0);
   } else {
-    const victim = resolveVictim(tgt);
+    const victim = victimOf(tgt.body);
     if (!victim) {
       hud.message('Не узнал, кто это. Сканируйте одежду в лобби.', { ms: 1400 });
       hud.puff(x, y);
@@ -769,30 +816,232 @@ function onLocalHit(tgt, w, x, y) {
     }
     const vp = S.players.get(victim);
     if (!vp || !vp.alive) { hud.message(`${vp ? vp.name : 'Игрок'} уже выбыл`, { ms: 900 }); return; }
-    S.stats.hits++;
-    if (head) S.stats.heads++;
-    S.net && S.net.send({ t: 'hit', target: victim, dmg, zone: tgt.zone, weapon: w.name });
+    if (!melee && now < (vp.smokeUntil || 0)) { hud.message(`${vp.name} в дыму — не видно`, { ms: 900 }); hud.puff(x, y); return; }
+    if (!melee) { S.stats.hits++; if (head) S.stats.heads++; }
+    S.net && S.net.send({ t: 'hit', target: victim, dmg, zone, weapon: hit.weapon });
     vp.hp = Math.max(0, vp.hp - dmg);
     hud.hitmarker(head ? 'head' : '');
   }
-  hud.damageNumber(x, y, dmg, tgt.zone, head ? 'в голову' : '');
-  if (head) sfx.headshot(); else sfx.hit();
-  vibrate(18);
+  hud.damageNumber(x, y, dmg, zone, melee ? 'нож' : head ? 'в голову' : '');
+  if (melee) sfx.knifeHit(); else if (head) sfx.headshot(); else sfx.hit();
+  vibrate(melee ? 40 : 18);
+}
+
+// ================= Нож и гранаты =================
+function distOf(body) {
+  return estimateDistance(body.scale, det.frameH, video.videoWidth, video.videoHeight, window.innerWidth, window.innerHeight);
+}
+
+function canAct() { return S.inGame && S.me.alive && view && !view.action && !view.swap; }
+
+function knife() {
+  if (!canAct()) return;
+  const now = performance.now();
+  if (now - S.lastKnife < KNIFE.cooldown * 1000) return;
+  S.lastKnife = now;
+  S.trigger = false;
+  S.reloadUntil = 0;
+  setAds(false);
+  if (view.startAction('knife')) sfx.knifeSwing();
+}
+
+// Момент удара (середина взмаха): кто вплотную под прицелом
+function knifeStrike() {
+  if (!S.me.alive) return;
+  const W = window.innerWidth, H = window.innerHeight;
+  const tgt = det.targetAt(0.5, 0.5, 0.12, 500);
+  if (!tgt) return;
+  const d = distOf(tgt.body);
+  if (d > KNIFE.range) { hud.message(`Слишком далеко для ножа (~${d.toFixed(1)} м)`, { ms: 900 }); return; }
+  applyHit(tgt, { dmg: KNIFE.dmg, zone: 'body', weapon: KNIFE.name, melee: true }, W / 2, H / 2);
+}
+
+function throwNade(kind) {
+  if (!canAct() || !NADES[kind]) return;
+  const unlimited = S.mode === 'training';
+  if (!unlimited && !(S.nades[kind] > 0)) { hud.message(`${NADES[kind].name}: нет в запасе`, { ms: 900 }); sfx.dry(); return; }
+  S.trigger = false;
+  S.reloadUntil = 0;
+  setAds(false);
+  if (!view.startAction('throw', kind)) return;
+  if (!unlimited) { S.nades[kind]--; hud.setNades(S.nades); }
+}
+
+// Люди в кадре → положение на полу (вид сверху, игрок в начале координат) и кто это
+function scanPeople(h) {
+  if (!det.fresh(600) || !video.videoWidth) return [];
+  const W = window.innerWidth, H = window.innerHeight;
+  const f = viewFocal(video.videoWidth, video.videoHeight, W, H, 1);
+  const out = [];
+  for (const b of det.bodies.slice(0, 6)) {
+    const d = distOf(b);
+    if (!Number.isFinite(d)) continue;
+    const p = det.toView(b.tag, W, H, 1);
+    out.push({ gp: groundPos(h, p.x - W / 2, f, d), d, uid: S.mode === 'online' ? victimOf(b) : 'dummy' });
+  }
+  return out;
+}
+
+// Граната вылетела из руки: точка падения — у ног цели под прицелом или по наклону телефона
+function releaseNade(kind, camPos) {
+  const world = view.world;
+  const start = camPos.clone().applyQuaternion(world.camera.quaternion);
+  const h = world.heading();
+  const tgt = det.targetAt(0.5, 0.5, 0.03, 500);
+  const dist = throwDistance(h.pitch, tgt ? distOf(tgt.body) : null, EYE);
+  const land = new THREE.Vector3(h.x * dist, -EYE + 0.03, h.z * dist);
+  const v = launchVelocity(start, land, flightTime(dist));
+  const id = `${S.uid.slice(0, 6)}${Date.now().toString(36).slice(-4)}${++S.nadeSeq}`;
+  const n = NADES[kind];
+  world.throwNade(kind, start, new THREE.Vector3(v.x, v.y, v.z), n.fuse, id, n.life || 14);
+  sfx.throwNade();
+  const cands = scanPeople(h);
+  S.myNades.set(id, { kind, land, cands, at: performance.now() });
+  if (S.mode === 'online' && S.net) {
+    const warn = [...new Set(cands.filter((c) => c.uid && hyp(c.gp, land) < n.zero + 0.5).map((c) => c.uid))];
+    S.net.send({ t: 'nade', id, kind, warn });
+  }
+}
+
+function blindMe(k, dur = flashDuration(k)) {
+  hud.flash(k, dur, video);
+  sfx.deafen(k, dur);
+  vibrate([120, 40, 200]);
+}
+
+// Кого задело: свежий кадр, если место взрыва в кадре, иначе — кто был виден при броске
+function affected(kind, n, pos, minK) {
+  const W = window.innerWidth, H = window.innerHeight;
+  const scr = view.world.project(pos, W, H);
+  const people = scr.visible && det.fresh(500) ? scanPeople(view.world.heading()) : n.cands;
+  const best = new Map();
+  for (const p of people) {
+    if (!p.uid) continue;
+    const k = nadeStrength(kind, hyp(p.gp, pos));
+    if (k >= minK && k > (best.get(p.uid) || 0)) best.set(p.uid, k);
+  }
+  return { list: [...best].map(([uid, k]) => ({ uid, k })), onScreen: scr.visible };
+}
+
+function onNadeDet(e) {
+  const n = S.myNades.get(e.id);
+  if (!n) return;
+  const pos = e.pos;
+  const own = Math.hypot(pos.x, pos.z);
+  if (e.kind === 'flash') {
+    S.myNades.delete(e.id);
+    const { list, onScreen } = affected('flash', n, pos, 0.05);
+    sfx.flashbang(1 - own / 14);
+    const kSelf = S.me.alive ? selfFlash(own, onScreen) : 0;
+    if (kSelf > 0.05) blindMe(kSelf);
+    if (S.mode === 'training') {
+      const k = list.length ? list[0].k : 0;
+      if (k > 0) { hud.hitmarker(''); hud.message(`Манекен ослеплён на ${flashDuration(k).toFixed(1)} с`, { ms: 1600 }); }
+      else hud.message('Вспышка никого не задела', { ms: 1200 });
+    } else if (S.net) {
+      const targets = list.filter((x) => x.uid !== S.uid);
+      if (targets.length) S.net.send({ t: 'fx', id: e.id, kind: 'flash', targets });
+      else hud.message('Вспышка никого не задела', { ms: 1200 });
+    }
+  } else {
+    sfx.smokePop();
+    n.detAt = performance.now();
+    n.pos = pos.clone();
+    n.self = own <= SMOKE_SELF_R;
+    n.lastSent = 0;
+    n.last = affected('smoke', n, pos, 0.5).list;
+    smokeSend(e.id, n);
+  }
+}
+
+// Дым: подтверждаем раз в секунду, кто внутри облака (кто вышел — через пару секунд видит снова)
+function smokeSend(id, n) {
+  const now = performance.now();
+  n.lastSent = now;
+  const until = now + 2600;
+  if (n.self) S.smokeUntil = Math.max(S.smokeUntil, until);
+  if (S.mode === 'training') {
+    if (n.last.length) S.training.smokeUntil = until;
+    return;
+  }
+  const targets = n.last.filter((x) => x.uid !== S.uid);
+  if (n.self) targets.push({ uid: S.uid, k: 1 });
+  if (targets.length && S.net) S.net.send({ t: 'fx', id, kind: 'smoke', targets });
+}
+
+function updateSmokes(now) {
+  const W = window.innerWidth, H = window.innerHeight;
+  for (const [id, n] of S.myNades) {
+    if (now - n.at > 30000) { S.myNades.delete(id); continue; }
+    if (n.kind !== 'smoke' || !n.detAt) continue;
+    if (now - n.detAt > (NADES.smoke.life - 1.5) * 1000) { S.myNades.delete(id); continue; }
+    if (now - n.lastSent < 1000) continue;
+    // облако в кадре — пересчитываем, кто внутри; нет — считаем, что там те же
+    if (view.world.project(n.pos, W, H).visible && det.fresh(500)) n.last = affected('smoke', n, n.pos, 0.5).list;
+    smokeSend(id, n);
+  }
+}
+
+function onFxMsg(msg) {
+  const now = performance.now();
+  const p = S.players.get(msg.target);
+  if (msg.kind === 'smoke') {
+    if (p) p.smokeUntil = now + (msg.ms || 2600);
+    if (msg.target === S.uid) S.smokeUntil = Math.max(S.smokeUntil, now + (msg.ms || 2600));
+    return;
+  }
+  if (msg.kind !== 'flash') return;
+  if (msg.target === S.uid && S.me.alive) {
+    blindMe(msg.k, (msg.ms || 2000) / 1000);
+    hud.message(`Вас ослепил ${nameOf(msg.from)}`, { warn: true, ms: 1600 });
+  } else if (msg.from === S.uid) {
+    hud.hitmarker('');
+    hud.message(`${nameOf(msg.target)} ослеплён`, { ms: 1300 });
+  }
+}
+
+function onNadeWarn(msg) {
+  if (!S.inGame || !S.me.alive) return;
+  hud.nadeWarn(`${msg.kind === 'flash' ? 'Флешка' : 'Дым'} от ${nameOf(msg.from)}`);
+  sfx.nadeWarn();
+  vibrate([40, 60, 40]);
+}
+
+function handleViewEvents() {
+  if (!view) return;
+  for (const e of view.drainEvents()) {
+    if (e.type === 'strike') knifeStrike();
+    else if (e.type === 'pin') sfx.pin();
+    else if (e.type === 'release') releaseNade(e.kind, e.pos);
+  }
+  const we = view.world.events;
+  if (we.length) {
+    view.world.events = [];
+    for (const e of we) {
+      if (e.type === 'land') sfx.bounce(1);
+      else if (e.type === 'bounce') sfx.bounce(0.6);
+      else if (e.type === 'det') onNadeDet(e);
+    }
+  }
 }
 
 // ================= Метки над людьми =================
-function updateTags(W, H) {
+function updateTags(W, H, now) {
   const bodies = det.bodies.slice(0, 4);
   if (!bodies.length) { hud.tags([]); return; }
   let ids = [];
   if (S.mode === 'training') {
-    ids = bodies.map(() => ({ name: 'Манекен', hp: S.training.hp, max: TRAINING_HP }));
+    const smoked = now < S.training.smokeUntil;
+    ids = bodies.map(() => ({ name: smoked ? 'Манекен · в дыму' : 'Манекен', hp: S.training.hp, max: TRAINING_HP, smoked }));
   } else {
     const opps = [...S.players.values()].filter((p) => p.uid !== S.uid && p.connected !== false);
+    const info = (p) => {
+      const smoked = now < (p.smokeUntil || 0);
+      return { name: !p.alive ? `${p.name} · выбыл` : smoked ? `${p.name} · в дыму` : p.name, hp: p.hp, max: S.me.max, dead: !p.alive, smoked };
+    };
     if (opps.length === 1) {
-      ids = bodies.map(() => ({ name: opps[0].name, hp: opps[0].hp, max: S.me.max, dead: !opps[0].alive }));
+      ids = bodies.map(() => info(opps[0]));
     } else if (opps.length > 1) {
-      const now = performance.now();
       if (now - S.lastTagSig > 300 || S.tagIds.length !== bodies.length) {
         S.lastTagSig = now;
         const sigs = det.signaturesAll();
@@ -803,15 +1052,25 @@ function updateTags(W, H) {
       }
       ids = bodies.map((b, i) => {
         const p = S.tagIds[i] && S.players.get(S.tagIds[i]);
-        return p ? { name: p.name, hp: p.hp, max: S.me.max, dead: !p.alive } : { name: '?', hp: 0, max: 0, unknown: true };
+        return p ? info(p) : { name: '?', hp: 0, max: 0, unknown: true };
       });
     }
   }
-  hud.tags(bodies.map((b, i) => {
+  // своё облако дыма закрывает людей за ним и в нём
+  const clouds = view ? view.world.smokeCircles(W, H) : [];
+  const out = [];
+  bodies.forEach((b, i) => {
     const p = det.toView(b.tag, W, H, S.zoom);
+    const chest = p.y + (b.scale * H * S.zoom) / det.frameH;
+    if (clouds.some((c) => Math.hypot(p.x - c.x, chest - c.y) < c.r)) return;
     const d = ids[i] || { name: '', hp: 0, max: 0 };
-    return { x: Math.min(W - 60, Math.max(60, p.x)), y: Math.max(96, p.y), name: d.dead ? `${d.name} · выбыл` : d.name, hp: d.hp, max: d.max, unknown: d.unknown || d.dead };
-  }));
+    out.push({ x: Math.min(W - 60, Math.max(60, p.x)), y: Math.max(96, p.y), name: d.name, hp: d.hp, max: d.max, unknown: d.unknown || d.dead, smoked: d.smoked });
+  });
+  hud.tags(out);
+}
+
+function inSmokeCircle(x, y, W, H) {
+  return view ? view.world.smokeCircles(W, H).some((c) => Math.hypot(x - c.x, y - c.y) < c.r) : false;
 }
 
 // ================= Игровой цикл =================
@@ -827,9 +1086,18 @@ function gameTick(now, dt) {
   S.zoom = zoom;
   video.style.transform = zoom > 1.001 ? `scale(${zoom.toFixed(3)})` : '';
 
+  // датчики: покачивание оружия и привязка гранат/дыма к комнате
+  motion.update(dt);
+  if (view) view.setWorldView(motion.hasOrientation ? motion.quat : IDQ, viewFovY(video.videoWidth, video.videoHeight, W, H, zoom), W / H);
+
+  const meSmoked = now < S.smokeUntil;
+  hud.fog(meSmoked && S.me.alive);
+  hud.update(dt, now);
+  const blind = hud.blindness(now) > 0.45 || hud.fogK > 0.55;
+
   if (det.step(video, W, H, zoom, now)) {
-    updateTags(W, H);
-    S.onTarget = !!det.targetAtCenter(0.006);
+    if (blind) hud.tags([]); else updateTags(W, H, now);
+    S.onTarget = !blind && !!det.targetAtCenter(0.006) && !inSmokeCircle(W / 2, H / 2, W, H);
   } else if (!det.fresh(600)) {
     hud.tags([]);
     S.onTarget = false;
@@ -856,11 +1124,18 @@ function gameTick(now, dt) {
 
   if (DEBUG) hud.debug(`${det.delegate} · ${Math.round(det.cost)}мс · ${Math.round(1000 / det.interval)}Гц · людей: ${det.bodies.length} · видео ${video.videoWidth}×${video.videoHeight}`);
 
-  if (view) { view.update(dt); view.render(); }
+  if (view) {
+    view.update(dt);
+    handleViewEvents();
+    updateSmokes(now);
+    view.render();
+  }
 }
 
+let manual = false; // пошаговый режим для автотестов
 function frame() {
   requestAnimationFrame(frame);
+  if (manual) return;
   const now = performance.now();
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
@@ -892,6 +1167,11 @@ bindHold($('btn-fire'), () => { sfx.unlock(); S.trigger = true; S.firedThisPress
 bindHold($('btn-aim'), () => { if (S.me.alive) setAds(!S.ads); });
 bindHold($('btn-reload'), () => startReload());
 bindHold($('btn-swap'), () => swapWeapon());
+bindHold($('btn-knife'), () => { sfx.unlock(); knife(); });
+bindHold($('btn-flash'), () => { sfx.unlock(); throwNade('flash'); });
+bindHold($('btn-smoke'), () => { sfx.unlock(); throwNade('smoke'); });
+// разрешение на датчики, если его ещё не дали: любое касание в игре или лобби (touchend — это «жест» для iOS)
+document.addEventListener('touchend', () => { if (motion.permission === 'unknown' && (S.screen === 'game' || S.screen === 'lobby')) askMotion(); }, { passive: true });
 
 $('btn-pause').addEventListener('click', () => {
   S.trigger = false;
@@ -908,6 +1188,7 @@ $('btn-pause').addEventListener('click', () => {
 $('btn-resume').addEventListener('click', () => { $('pause').hidden = true; });
 $('btn-quit').addEventListener('click', () => {
   $('pause').hidden = true;
+  clearWorld();
   if (S.mode === 'training') { S.inGame = false; S.mode = null; showScreen('menu'); return; }
   leaveRoom();
 });
@@ -919,6 +1200,9 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyR') startReload();
   else if (e.code === 'KeyQ' || e.code === 'Tab') { e.preventDefault(); swapWeapon(); }
   else if (e.code === 'KeyE' || e.code === 'ShiftLeft') setAds(!S.ads);
+  else if (e.code === 'KeyV') knife();
+  else if (e.code === 'KeyG') throwNade('flash');
+  else if (e.code === 'KeyH') throwNade('smoke');
 });
 window.addEventListener('keyup', (e) => { if (e.code === 'Space') S.trigger = false; });
 
@@ -929,6 +1213,23 @@ document.addEventListener('gesturestart', (e) => e.preventDefault());
 window.addEventListener('beforeunload', () => { try { S.net && S.net.close(); } catch {} });
 
 // отладочный доступ (используется в автотестах)
-window.__da = { S, det, hud, get view() { return view; }, cam, tryFire, swapWeapon, setAds, startReload, prepare };
+window.__da = {
+  S, det, hud, get view() { return view; }, cam, motion, tryFire, swapWeapon, setAds, startReload, prepare, knife, throwNade, onNetMessage,
+  // автотесты: остановить цикл и прокрутить игру на sec секунд фиксированными шагами
+  step(sec, dt = 1 / 30) { manual = true; for (let i = 0, n = Math.round(sec / dt); i < n; i++) gameTick(performance.now(), dt); },
+  resume() { manual = false; last = performance.now(); },
+};
+
+// ================= iPhone: панели Safari =================
+// Страница не может скрыть их сама; на весь экран игра открывается только с экрана «Домой».
+const isIOS = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches;
+if (isIOS && !standalone) {
+  $('btn-install').hidden = false;
+  // в первый раз показываем инструкцию сразу
+  if (localStorage.getItem('da_hint') !== 'seen') { $('install-sheet').hidden = false; localStorage.setItem('da_hint', 'seen'); }
+}
+$('btn-install').addEventListener('click', () => { $('install-sheet').hidden = false; });
+$('btn-install-close').addEventListener('click', () => { $('install-sheet').hidden = true; });
 
 if (roomParam) setTimeout(() => $('in-name').value ? $('btn-join').focus() : $('in-name').focus(), 50);

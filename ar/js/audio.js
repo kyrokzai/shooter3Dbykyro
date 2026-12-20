@@ -14,10 +14,19 @@ export class Sfx {
       this.ctx = new AC();
       this.master = this.ctx.createGain();
       this.master.gain.value = 0.7;
+      // «заглушка» после вспышки: всё звучит как через вату
+      this.muffle = this.ctx.createBiquadFilter();
+      this.muffle.type = 'lowpass';
+      this.muffle.frequency.value = 20000;
+      this.muffle.Q.value = 0.5;
       const comp = this.ctx.createDynamicsCompressor();
       comp.threshold.value = -14;
       comp.ratio.value = 6;
-      this.master.connect(comp).connect(this.ctx.destination);
+      this.master.connect(this.muffle).connect(comp).connect(this.ctx.destination);
+      // звон в ушах идёт мимо заглушки
+      this.ring = this.ctx.createGain();
+      this.ring.gain.value = 1;
+      this.ring.connect(comp);
       const len = this.ctx.sampleRate * 1.5;
       this.noise = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
       const d = this.noise.getChannelData(0);
@@ -47,7 +56,7 @@ export class Sfx {
     src.stop(now + dur + 0.05);
   }
 
-  tone({ t = 0, dur = 0.15, gain = 0.3, type = 'sine', freq = 440, freqEnd = null, attack = 0.003 }) {
+  tone({ t = 0, dur = 0.15, gain = 0.3, type = 'sine', freq = 440, freqEnd = null, attack = 0.003, out = null }) {
     const c = this.ctx, now = c.currentTime + t;
     const o = c.createOscillator();
     o.type = type;
@@ -57,7 +66,7 @@ export class Sfx {
     g.gain.setValueAtTime(0.0001, now);
     g.gain.exponentialRampToValueAtTime(gain, now + attack);
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    o.connect(g).connect(this.master);
+    o.connect(g).connect(out || this.master);
     o.start(now);
     o.stop(now + dur + 0.05);
   }
@@ -124,6 +133,71 @@ export class Sfx {
   }
 
   click() { if (this.ok) this.tone({ dur: 0.05, gain: 0.12, type: 'triangle', freq: 1200 }); }
+
+  // ---------- нож и гранаты ----------
+  knifeSwing() {
+    if (!this.ok) return;
+    this.noiseBurst({ t: 0.12, dur: 0.16, gain: 0.32, type: 'bandpass', freq: 900, freqEnd: 3800, q: 1.3, attack: 0.05 });
+  }
+
+  knifeHit() {
+    if (!this.ok) return;
+    this.noiseBurst({ dur: 0.09, gain: 0.55, freq: 900, freqEnd: 200 });
+    this.tone({ dur: 0.12, gain: 0.35, freq: 160, freqEnd: 70 });
+  }
+
+  pin() {
+    if (!this.ok) return;
+    this.tone({ dur: 0.05, gain: 0.16, type: 'triangle', freq: 2600, freqEnd: 2300 });
+    this.noiseBurst({ t: 0.04, dur: 0.05, gain: 0.14, type: 'bandpass', freq: 4200, q: 4 });
+  }
+
+  throwNade() {
+    if (!this.ok) return;
+    this.noiseBurst({ dur: 0.22, gain: 0.25, type: 'bandpass', freq: 600, freqEnd: 1800, q: 1, attack: 0.06 });
+    this.tone({ t: 0.02, dur: 0.06, gain: 0.08, type: 'triangle', freq: 1900 }); // отлетевшая скоба
+  }
+
+  bounce(vol = 1) {
+    if (!this.ok) return;
+    this.tone({ dur: 0.07, gain: 0.12 * vol, type: 'square', freq: 520 + Math.random() * 120, freqEnd: 300 });
+    this.noiseBurst({ dur: 0.05, gain: 0.12 * vol, type: 'bandpass', freq: 2400, q: 3 });
+  }
+
+  // Хлопок вспышки на расстоянии (0..1 — громкость по близости)
+  flashbang(vol = 1) {
+    if (!this.ok) return;
+    const v = Math.max(0.25, Math.min(1, vol));
+    this.noiseBurst({ dur: 0.06, gain: 1.0 * v, type: 'highpass', freq: 900, attack: 0.001 });
+    this.noiseBurst({ dur: 1.1, gain: 0.8 * v, freq: 2600, freqEnd: 90, attack: 0.002 });
+    this.tone({ dur: 0.45, gain: 0.7 * v, freq: 90, freqEnd: 32 });
+  }
+
+  // Ослепление: хлопок, затем звон в ушах и приглушённый мир на dur секунд
+  deafen(k, dur) {
+    if (!this.ok) return;
+    const c = this.ctx, now = c.currentTime;
+    this.flashbang(1);
+    const f = this.muffle.frequency;
+    f.cancelScheduledValues(now);
+    f.setValueAtTime(Math.max(260, 900 - 600 * k), now + 0.05);
+    f.setValueAtTime(Math.max(260, 900 - 600 * k), now + dur * 0.55);
+    f.exponentialRampToValueAtTime(20000, now + dur + 0.6);
+    this.tone({ t: 0.04, dur: dur + 0.4, gain: 0.05 + 0.07 * k, freq: 3650, attack: 0.08, out: this.ring });
+    this.tone({ t: 0.04, dur: dur * 0.7, gain: 0.025 * k, freq: 5100, attack: 0.1, out: this.ring });
+  }
+
+  smokePop() {
+    if (!this.ok) return;
+    this.noiseBurst({ dur: 0.12, gain: 0.35, freq: 1400, freqEnd: 300 });
+    this.noiseBurst({ t: 0.05, dur: 2.6, gain: 0.16, type: 'highpass', freq: 2600, freqEnd: 1600, attack: 0.25 });
+  }
+
+  nadeWarn() {
+    if (!this.ok) return;
+    this.tone({ dur: 0.09, gain: 0.2, type: 'square', freq: 1250 });
+    this.tone({ t: 0.14, dur: 0.09, gain: 0.2, type: 'square', freq: 1250 });
+  }
 }
 
 export const vibrate = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch {} };
