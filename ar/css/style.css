@@ -190,6 +190,8 @@ select {
   background-repeat: no-repeat; background-position: right 12px center; background-size: 12px 8px;
 }
 #guest-settings { font: 700 18px var(--cond); color: var(--text); }
+.settings label.wide { grid-column: 1 / -1; }
+#mode-hint { margin: 10px 0 0; font-size: 14px; line-height: 1.4; }
 #lobby-note { font-size: 14px; line-height: 1.4; }
 
 /* ---------- Скан ---------- */
@@ -227,6 +229,11 @@ select {
 .r-place { font: 800 22px var(--cond); color: var(--muted); }
 #res-list li:first-child .r-place { color: var(--amber); }
 .r-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; background: var(--muted); }
+.tdot.mate { background: var(--friend); }
+.tdot.foe { background: var(--hostile); }
+.tdot.z { background: var(--ok); }
+.tdot.h { background: var(--text); }
 .r-kills { font: 800 22px var(--cond); }
 .r-num { font: 700 18px var(--cond); color: #cfc8b0; }
 
@@ -242,6 +249,9 @@ select {
 @keyframes pulse { 50% { opacity: .35; } }
 #protect { position: absolute; inset: 0; opacity: 0; transition: opacity .4s; box-shadow: inset 0 0 0 3px rgba(95, 198, 232, .75), inset 0 0 80px rgba(95, 198, 232, .32); }
 #protect.on { opacity: 1; }
+#infected { position: absolute; inset: 0; opacity: 0; transition: opacity .6s;
+  box-shadow: inset 0 0 0 2px rgba(155, 200, 106, .5), inset 0 0 150px rgba(104, 150, 44, .5); }
+#infected.on { opacity: 1; }
 
 #scope { position: absolute; inset: 0; display: grid; place-items: center;
   background: radial-gradient(circle at center, transparent 0, transparent 41vmin, rgba(0,0,0,.6) 41.5vmin, #000 44vmin); }
@@ -304,6 +314,9 @@ select {
 .tag.dead .tag-status { color: rgba(244, 241, 230, .7); }
 .tag.smoked .tag-name { color: rgba(226, 232, 226, .8); }
 .tag.smoked .tag-bar { opacity: .35; }
+.tag.mate::after, .tag.mate .tag-bar i { background: var(--friend); }
+.tag.mate .tag-name { color: var(--friend); }
+.tag.zombie .tag-status { color: var(--ok); }
 
 /* левый верхний угол: пауза, время, здоровье, лента */
 .hud-tl { position: absolute; top: calc(10px + var(--sat)); left: calc(14px + var(--sal)); display: flex; align-items: center; gap: 12px; }
@@ -337,6 +350,9 @@ select {
 .score-main { font: 800 38px/1 var(--cond); }
 .score-main small { font-size: 18px; font-weight: 700; color: rgba(244, 241, 230, .6); }
 #score-place { font: 600 13px/1.1 var(--cond); color: rgba(244, 241, 230, .82); margin-top: 1px; }
+.sc-mate { color: var(--friend); }
+.sc-foe { color: var(--hostile); }
+.sc-sep { margin: 0 .14em; color: rgba(244, 241, 230, .6); }
 
 /* правый верхний угол: оружие и патроны */
 #ammo { position: absolute; right: calc(16px + var(--sar)); top: calc(10px + var(--sat)); display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
@@ -404,6 +420,11 @@ select {
 .ctl-fire.pressed { background: none; transform: scale(.95); color: var(--ink); }
 .ctl-fire.pressed::before { background: var(--amber-deep); }
 .ctl-fire.busy::before { background: rgba(242, 167, 27, .5); }
+/* заражённый: только нож — оружие, гранаты и прицел скрыты, кнопка огня бьёт ножом */
+#hud.melee #ammo, #hud.melee #btn-reload, #hud.melee #btn-swap, #hud.melee #btn-aim, #hud.melee #btn-knife, #hud.melee .ctl-nade { display: none; }
+#hud.melee .ctl-fire .ring { visibility: hidden; }
+#hud.melee .ctl-fire::before { background: rgba(155, 200, 106, .92); }
+#hud.melee .ctl-fire.pressed::before { background: #7ea455; }
 
 #btn-aim { left: calc(24px + var(--sal)); bottom: calc(22px + var(--sab)); }
 #btn-reload { left: calc(120px + var(--sal)); bottom: calc(26px + var(--sab)); }

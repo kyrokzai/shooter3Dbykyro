@@ -33,6 +33,8 @@ export class Hud {
       flash: $('flash'), after: $('afterimage'), fog: $('fog'), warn: $('nade-warn'), warnText: $('nade-warn-text'),
       nadeBtn: { flash: $('btn-flash'), smoke: $('btn-smoke') }, nadeCnt: { flash: $('cnt-flash'), smoke: $('cnt-smoke') },
       wkind: $('weapon-kind'), wsil: document.querySelector('#wpn-sil use'), swapSil: $('swap-sil'), ring: $('fire-ring'),
+      fireIco: $('fire-ico'), fireLabel: $('fire-label'), fireBtn: $('btn-fire'), infected: $('infected'),
+      deathTitle: $('death-title'), deathNote: $('death-note'),
     };
     this.ring = { n: -1, mag: 0, reload: null, segs: [] };
     this.blind = { t0: 0, dur: 0, k: 0 };
@@ -188,6 +190,22 @@ export class Hud {
     this.el.place.textContent = total ? `${place} место из ${total}` : place;
   }
 
+  // Командный счёт: своя команда слева
+  setTeamScore(mine, theirs, sub) {
+    this.el.kills.innerHTML = `<span class="sc-mate">${Number(mine)}</span><span class="sc-sep">:</span><span class="sc-foe">${Number(theirs)}</span>`;
+    this.el.limit.textContent = '';
+    this.el.place.textContent = sub;
+  }
+
+  // Заражённый: только нож, кнопка огня бьёт ножом
+  setMelee(on) {
+    this.el.root.classList.toggle('melee', !!on);
+    this.el.infected.classList.toggle('on', !!on);
+    this.el.fireIco.setAttribute('href', on ? '#i-knife' : '#i-fire');
+    this.el.fireLabel.textContent = on ? 'Удар' : 'Огонь';
+    this.el.fireBtn.setAttribute('aria-label', on ? 'Удар ножом' : 'Огонь');
+  }
+
   crosshair(onTarget, hidden) {
     this.el.cross.classList.toggle('on', !!onTarget);
     this.el.cross.classList.toggle('hide', !!hidden);
@@ -262,14 +280,15 @@ export class Hud {
     setTimeout(() => it.remove(), 6000);
   }
 
-  death(on, by) {
+  death(on, by, title = 'Вы выбыли', note = 'до возвращения в бой') {
     this.el.death.hidden = !on;
     if (by !== undefined) this.el.deathBy.textContent = by;
+    if (on) { this.el.deathTitle.textContent = title; this.el.deathNote.textContent = note; }
   }
 
   deathCountdown(sec) { this.el.deathSec.textContent = Math.max(0, Math.ceil(sec)); }
 
-  // tags: [{x, y, name, status, hp, max, unknown, dead, smoked}]
+  // tags: [{x, y, name, status, hp, max, unknown, dead, smoked, mate, zombie}]
   tags(list) {
     while (this.tagEls.length < list.length) {
       const t = document.createElement('div');
@@ -290,6 +309,8 @@ export class Hud {
       t.el.classList.toggle('unknown', !!d.unknown);
       t.el.classList.toggle('smoked', !!d.smoked);
       t.el.classList.toggle('dead', !!d.dead);
+      t.el.classList.toggle('mate', !!d.mate);
+      t.el.classList.toggle('zombie', !!d.zombie);
       if (t.name.textContent !== d.name) t.name.textContent = d.name;
       const st = d.status || '';
       if (t.status.textContent !== st) t.status.textContent = st;

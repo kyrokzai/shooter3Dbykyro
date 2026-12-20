@@ -131,6 +131,7 @@
 <div id="hud" hidden>
   <div id="vignette"></div>
   <div id="protect"></div>
+  <div id="infected"></div>
   <div id="scope" hidden>
     <svg viewBox="-100 -100 200 200" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
       <line x1="-96" y1="0" x2="-8" y2="0"/><line x1="8" y1="0" x2="96" y2="0"/>
@@ -210,15 +211,15 @@
   </button>
   <button id="btn-fire" class="ctl ctl-fire" aria-label="Огонь">
     <svg class="ring" id="fire-ring" viewBox="-50 -50 100 100" aria-hidden="true"></svg>
-    <svg class="ico"><use href="#i-fire"/></svg>
-    <span>Огонь</span>
+    <svg class="ico"><use id="fire-ico" href="#i-fire"/></svg>
+    <span id="fire-label">Огонь</span>
   </button>
 
   <div id="death" hidden>
     <div class="death-card">
-      <div class="death-title">Вы выбыли</div>
+      <div class="death-title" id="death-title">Вы выбыли</div>
       <div id="death-by"></div>
-      <div class="death-timer"><span id="death-sec">6</span><small>до возвращения в бой</small></div>
+      <div class="death-timer"><span id="death-sec">6</span><small id="death-note">до возвращения в бой</small></div>
     </div>
   </div>
 
@@ -319,14 +320,18 @@
         <div class="card" id="settings-card">
           <div class="card-title">Матч</div>
           <div id="host-settings" class="settings">
+            <label class="wide">Режим
+              <select id="set-mode"><option value="ffa" selected>Каждый за себя</option><option value="teams">Командный бой</option><option value="infection">Заражение</option></select>
+            </label>
             <label>Время
               <select id="set-duration"><option value="3">3 мин</option><option value="5" selected>5 мин</option><option value="10">10 мин</option></select>
             </label>
-            <label>Убийств до победы
+            <label id="lbl-kills"><span id="kills-label">Убийств до победы</span>
               <select id="set-kills"><option value="5">5</option><option value="10" selected>10</option><option value="20">20</option></select>
             </label>
           </div>
           <div id="guest-settings" class="muted" hidden></div>
+          <p id="mode-hint" class="muted"></p>
         </div>
 
         <button id="btn-start" class="btn primary">Начать матч</button>

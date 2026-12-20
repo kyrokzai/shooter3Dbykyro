@@ -50,6 +50,10 @@ const THROW_KEYS = keys([
   { t: 0.86, pos: [-0.1, -0.44, -0.3], fwd: [0.3, -0.35, -0.88], thumb: [0.2, 0.9, -0.3] },
 ]);
 
+// Заражённый: оружия нет, левая кисть держит нож, правая — растопыренные пальцы
+const MELEE_L = { pos: new THREE.Vector3(-0.16, -0.135, -0.36), quat: handQuat([0.15, 0.35, -0.92], [0.35, 0.9, 0.25]) };
+const MELEE_R = { pos: new THREE.Vector3(0.19, -0.14, -0.38), quat: handQuat([-0.2, 0.35, -0.91], [-0.85, 0.3, 0.1]) };
+
 export const ACTION_DUR = { knife: 0.62, throw: 1.0 };
 export const THROW_RELEASE = 0.58;
 
@@ -142,6 +146,8 @@ export class View3D {
     this.flashUntil = 0;
     this.time = 0;
     this.hidden = false;
+    this.melee = false;   // заражённый: только нож
+    this._mo = new THREE.Vector3();
     this.events = [];
     this.motion = null;
 
@@ -179,7 +185,12 @@ export class View3D {
     this.bolt = null;
   }
 
-  setAds(on) { this.adsTarget = on ? 1 : 0; }
+  setAds(on) { this.adsTarget = on && !this.melee ? 1 : 0; }
+
+  setMelee(on) {
+    this.melee = !!on;
+    if (on) { this.cancelReload(); this.swap = null; this.bolt = null; this.adsTarget = 0; }
+  }
 
   get busy() { return !!this.reload || !!this.swap || !!this.action; }
 
@@ -368,7 +379,7 @@ export class View3D {
     mm.group.position.set(px, py, pz);
     mm.group.rotation.set(rx, ry, rz);
     const scopeHide = this.curId === 'sniper' && this.ads > 0.9;
-    mm.group.visible = !this.hidden && !scopeHide;
+    mm.group.visible = !this.hidden && !scopeHide && !this.melee;
     this.arms.group.visible = !this.hidden && !scopeHide;
     mm.group.updateMatrixWorld(true);
 
@@ -381,6 +392,13 @@ export class View3D {
     this._socketCam(sk.gripR, R.target.pos, R.target.quat);
     this._socketCam(sk.supportL, L.target.pos, L.target.quat);
     let rPose = 'grip', lPose = sk.supportL.pose || 'support';
+    if (this.melee) {
+      // кисти держатся там же, где было бы оружие: качание, шаги и спринт сохраняются
+      const o = this._mo.set(px - m.hip.pos[0], py - m.hip.pos[1], pz - m.hip.pos[2]);
+      R.target.pos.copy(MELEE_R.pos).add(o); R.target.quat.copy(MELEE_R.quat);
+      L.target.pos.copy(MELEE_L.pos).add(o); L.target.quat.copy(MELEE_L.quat);
+      rPose = 'claw'; lPose = 'fist';
+    }
 
     // перезарядка: левая рука к магазину, тянет вниз, вставляет новый
     if (reloadP >= 0) {
@@ -428,7 +446,7 @@ export class View3D {
 
     // нож и граната: левая кисть по ключевым точкам
     L.shoulderBias = 0.22;
-    this.knife.visible = false;
+    this.knife.visible = this.melee;
     for (const n of Object.values(this.handNades)) n.group.visible = false;
     if (act && actionP >= 0) {
       const tt = actionP * act.dur;
@@ -440,7 +458,7 @@ export class View3D {
       L.target.quat.slerp(this._kq, w);
       L.shoulderBias = 0.22 + 0.5 * w;
       if (act.type === 'knife') {
-        this.knife.visible = tt > 0.05 && tt < 0.52;
+        this.knife.visible = this.melee || (tt > 0.05 && tt < 0.52);
         if (w > 0.4) lPose = 'fist';
       } else {
         const n = this.handNades[act.kind];

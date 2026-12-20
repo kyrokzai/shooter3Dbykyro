@@ -2,8 +2,12 @@
 // Без DOM и сети — только сообщения, поэтому тестируется в Node.
 import { NADES, KNIFE, flashDuration } from './tactical.js';
 
-export const DEFAULT_SETTINGS = { durationMin: 5, killLimit: 10, maxHp: 200, respawnSec: 6, protectSec: 2 };
+export const DEFAULT_SETTINGS = { mode: 'ffa', durationMin: 5, killLimit: 10, maxHp: 200, respawnSec: 6, protectSec: 2 };
 const LIMITS = { durationMin: [1, 30], killLimit: [1, 100] };
+// ffa — каждый за себя; teams — две команды (a, b); infection — заражение (h — выжившие, z — заражённые)
+export const MODES = ['ffa', 'teams', 'infection'];
+// Заражённый: больше здоровья, быстро возвращается, бьёт только ножом — с одного удара и с рывка (reach, м)
+export const INFECTED = { hp: 300, respawnSec: 3, dmg: 200, reach: 2.6 };
 const MAX_PLAYERS = 8;
 const MAX_HIT = 400;
 const SMOKE_MS = 2600;           // сколько держится «в дыму» после последнего подтверждения
@@ -12,8 +16,9 @@ const FX_WINDOW = { flash: 6000, smoke: 22000 };
 const freshNades = () => Object.fromEntries(Object.entries(NADES).map(([k, n]) => [k, n.count]));
 
 export class HostLogic {
-  constructor({ hostUid, send, broadcast, now = () => Date.now() }) {
+  constructor({ hostUid, send, broadcast, now = () => Date.now(), rand = Math.random }) {
     this.hostUid = hostUid;
+    this.rand = rand;
     this.send = send;
     this.broadcast = broadcast;
     this.now = now;
@@ -30,8 +35,9 @@ export class HostLogic {
     if (!p) {
       const active = [...this.players.values()].filter((x) => x.connected).length;
       if (active >= MAX_PLAYERS) return { ok: false, reason: 'full' };
-      p = { uid, name: '', sig: null, ready: false, hp: this.settings.maxHp, kills: 0, deaths: 0, dmg: 0, hits: 0, alive: true, respawnAt: 0, protectedUntil: 0, connected: true, lastSeen: this.now(), nades: freshNades(), throws: new Map(), smokedUntil: 0 };
+      p = { uid, name: '', sig: null, ready: false, team: null, hp: this.settings.maxHp, kills: 0, deaths: 0, dmg: 0, hits: 0, alive: true, respawnAt: 0, protectedUntil: 0, connected: true, lastSeen: this.now(), nades: freshNades(), throws: new Map(), smokedUntil: 0 };
       this.players.set(uid, p);
+      if (this.phase === 'match') this.lateJoin(p);
     }
     p.name = cleanName(name) || 'Игрок';
     if (sig) p.sig = sanitizeSig(sig);
@@ -76,6 +82,7 @@ export class HostLogic {
   }
 
   applySettings(s = {}) {
+    if (MODES.includes(s.mode)) this.settings.mode = s.mode;
     for (const k of Object.keys(LIMITS)) {
       const v = Number(s[k]);
       if (Number.isFinite(v)) this.settings[k] = Math.round(Math.min(LIMITS[k][1], Math.max(LIMITS[k][0], v)));
@@ -91,8 +98,10 @@ export class HostLogic {
     if (!this.canStart()) return false;
     for (const [uid, p] of this.players) if (!p.connected) this.players.delete(uid);
     for (const p of this.players.values()) {
-      Object.assign(p, { hp: this.settings.maxHp, kills: 0, deaths: 0, dmg: 0, hits: 0, alive: true, respawnAt: 0, protectedUntil: this.now() + this.settings.protectSec * 1000, nades: freshNades(), throws: new Map(), smokedUntil: 0 });
+      Object.assign(p, { team: null, kills: 0, deaths: 0, dmg: 0, hits: 0, alive: true, respawnAt: 0, protectedUntil: this.now() + this.settings.protectSec * 1000, throws: new Map(), smokedUntil: 0 });
     }
+    this.assignTeams();
+    for (const p of this.players.values()) this.refill(p);
     this.phase = 'match';
     this.endsAt = this.now() + this.settings.durationMin * 60000;
     this.broadcast(this.startMsg());
@@ -111,14 +120,21 @@ export class HostLogic {
     const target = this.players.get(msg.target);
     if (!target || target === shooter || !target.connected || !target.alive) return;
     if (this.now() < target.protectedUntil) return;
+    if (this.sameTeam(shooter, target)) {
+      this.send(shooter.uid, { t: 'blocked', target: target.uid, reason: 'team' });
+      return;
+    }
     const melee = msg.weapon === KNIFE.name;
+    const zombie = shooter.team === 'z';
+    if (zombie && !melee) return; // у заражённого только нож
     // сквозь дым не видно: попадания из оружия по тем, кто в облаке, не засчитываются (нож — можно)
     if (!melee && this.now() < target.smokedUntil) {
       this.send(shooter.uid, { t: 'blocked', target: target.uid, reason: 'smoke' });
       return;
     }
     const zone = ['head', 'body', 'limb'].includes(msg.zone) ? msg.zone : 'body';
-    const dmg = Math.round(Math.min(melee ? KNIFE.dmg : MAX_HIT, Math.max(1, Number(msg.dmg) || 0)));
+    const cap = zombie ? INFECTED.dmg : melee ? KNIFE.dmg : MAX_HIT;
+    const dmg = Math.round(Math.min(cap, Math.max(1, Number(msg.dmg) || 0)));
     const applied = Math.min(dmg, target.hp);
     target.hp -= applied;
     shooter.dmg += applied;
@@ -128,16 +144,21 @@ export class HostLogic {
       target.alive = false;
       target.deaths++;
       shooter.kills++;
-      target.respawnAt = this.now() + this.settings.respawnSec * 1000;
-      this.broadcast({ t: 'kill', killer: shooter.uid, victim: target.uid, weapon: String(msg.weapon || ''), zone, respawnMs: this.settings.respawnSec * 1000 });
+      // заражённый возвращается быстрее; выживший, убитый заражённым, сам становится заражённым
+      const wasZombie = target.team === 'z';
+      const infected = zombie && target.team === 'h';
+      if (infected) target.team = 'z';
+      const respawnMs = (wasZombie ? INFECTED.respawnSec : this.settings.respawnSec) * 1000;
+      target.respawnAt = this.now() + respawnMs;
+      this.broadcast({ t: 'kill', killer: shooter.uid, victim: target.uid, weapon: String(msg.weapon || ''), zone, respawnMs, ...(infected ? { infected: true } : {}) });
       this.pushState();
-      if (shooter.kills >= this.settings.killLimit) this.end('kills');
+      this.checkEnd();
     }
   }
 
   // Бросок гранаты: проверка запаса, предупреждение тем, кого может задеть
   onNade(p, msg) {
-    if (this.phase !== 'match' || !p.alive) return;
+    if (this.phase !== 'match' || !p.alive || p.team === 'z') return;
     const kind = msg.kind;
     if (!NADES[kind] || !(p.nades[kind] > 0)) return;
     const id = String(msg.id || '').slice(0, 40);
@@ -191,13 +212,14 @@ export class HostLogic {
       }
       if (!p.alive && now >= p.respawnAt) {
         p.alive = true;
-        p.hp = this.settings.maxHp;
+        this.refill(p);
         p.protectedUntil = now + this.settings.protectSec * 1000;
-        p.nades = freshNades();
         p.smokedUntil = 0;
-        this.broadcast({ t: 'respawn', uid: p.uid, hp: p.hp, protectMs: this.settings.protectSec * 1000 });
+        this.broadcast({ t: 'respawn', uid: p.uid, hp: p.hp, max: p.hp, team: p.team, protectMs: this.settings.protectSec * 1000 });
       }
     }
+    if (this.settings.mode === 'infection') this.balanceInfection();
+    if (this.phase !== 'match') return;
     if (now >= this.endsAt) return this.end('time');
     if (now - this.lastStateAt >= 1000) this.pushState();
   }
@@ -205,13 +227,93 @@ export class HostLogic {
   ranking() {
     return [...this.players.values()]
       .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || b.dmg - a.dmg)
-      .map((p, i) => ({ place: i + 1, uid: p.uid, name: p.name, kills: p.kills, deaths: p.deaths, dmg: p.dmg, hits: p.hits }));
+      .map((p, i) => ({ place: i + 1, uid: p.uid, name: p.name, team: p.team, startTeam: p.startTeam, kills: p.kills, deaths: p.deaths, dmg: p.dmg, hits: p.hits }));
+  }
+
+  // ---------- режимы ----------
+  sameTeam(a, b) { return this.settings.mode !== 'ffa' && !!a.team && a.team === b.team; }
+
+  // Здоровье и гранаты по роли
+  refill(p) {
+    const z = p.team === 'z';
+    p.hp = z ? INFECTED.hp : this.settings.maxHp;
+    p.nades = z ? { flash: 0, smoke: 0 } : freshNades();
+  }
+
+  // Состав команд на старте: случайно и поровну; в заражении — 1 заражённый (2, если игроков 6+)
+  assignTeams() {
+    const list = [...this.players.values()];
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rand() * (i + 1));
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+    const mode = this.settings.mode;
+    const zombies = list.length >= 6 ? 2 : 1;
+    list.forEach((p, i) => {
+      p.team = mode === 'teams' ? (i % 2 ? 'b' : 'a') : mode === 'infection' ? (i < zombies ? 'z' : 'h') : null;
+      p.startTeam = p.team;
+    });
+  }
+
+  // Новый игрок во время матча: в меньшую команду; в заражении — заражённым
+  lateJoin(p) {
+    const mode = this.settings.mode;
+    if (mode === 'teams') {
+      const n = (t) => [...this.players.values()].filter((x) => x !== p && x.connected && x.team === t).length;
+      p.team = n('a') <= n('b') ? 'a' : 'b';
+    } else if (mode === 'infection') p.team = 'z';
+    p.startTeam = p.team;
+    this.refill(p);
+    p.protectedUntil = this.now() + this.settings.protectSec * 1000;
+  }
+
+  teamKills(team) {
+    let n = 0;
+    for (const p of this.players.values()) if (p.team === team) n += p.kills;
+    return n;
+  }
+
+  // Заражение: если заражённые ушли из игры — заражается случайный выживший; выживших не осталось — конец
+  balanceInfection() {
+    const on = this.connectedPlayers();
+    const humans = on.filter((p) => p.team === 'h');
+    if (!humans.length) return this.end('infected');
+    if (!on.some((p) => p.team === 'z') && humans.length >= 2) {
+      const p = humans[Math.floor(this.rand() * humans.length)];
+      p.team = 'z';
+      p.startTeam = 'z'; // новый «нулевой» заражённый
+      this.refill(p);
+      this.broadcast({ t: 'team', uid: p.uid, team: 'z', hp: p.hp, max: p.hp });
+      this.pushState();
+    }
+  }
+
+  checkEnd() {
+    const mode = this.settings.mode;
+    if (mode === 'infection') return this.balanceInfection();
+    if (mode === 'teams') {
+      if (this.teamKills('a') >= this.settings.killLimit || this.teamKills('b') >= this.settings.killLimit) this.end('kills');
+      return;
+    }
+    if ([...this.players.values()].some((p) => p.kills >= this.settings.killLimit)) this.end('kills');
+  }
+
+  winner() {
+    const mode = this.settings.mode;
+    if (mode === 'teams') {
+      const a = this.teamKills('a'), b = this.teamKills('b');
+      return a > b ? 'a' : b > a ? 'b' : 'draw';
+    }
+    if (mode === 'infection') return this.connectedPlayers().some((p) => p.team === 'h') ? 'h' : 'z';
+    return this.ranking()[0]?.uid || null;
   }
 
   end(reason) {
     if (this.phase !== 'match') return;
     this.phase = 'ended';
-    this.broadcast({ t: 'end', reason, ranking: this.ranking() });
+    const msg = { t: 'end', reason, mode: this.settings.mode, winner: this.winner(), ranking: this.ranking() };
+    if (this.settings.mode === 'teams') msg.teams = { a: this.teamKills('a'), b: this.teamKills('b') };
+    this.broadcast(msg);
     this.pushLobby();
   }
 
@@ -222,8 +324,8 @@ export class HostLogic {
 
   publicPlayers() {
     return [...this.players.values()].map((p) => ({
-      uid: p.uid, name: p.name, hp: p.hp, kills: p.kills, deaths: p.deaths, dmg: p.dmg, alive: p.alive, connected: p.connected,
-      sig: p.sig, ready: p.ready,
+      uid: p.uid, name: p.name, team: p.team, hp: p.hp, max: p.team === 'z' ? INFECTED.hp : this.settings.maxHp,
+      kills: p.kills, deaths: p.deaths, dmg: p.dmg, alive: p.alive, connected: p.connected, sig: p.sig, ready: p.ready,
     }));
   }
 

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildBody, hitZone, pickTarget, torsoSamplePoly } from '../js/body.js';
 import { computeSignature, similarity, identify } from '../js/signature.js';
-import { HostLogic } from '../js/hostlogic.js';
+import { HostLogic, INFECTED } from '../js/hostlogic.js';
 import {
   KNIFE, NADES, estimateDistance, viewFovY, nadeStrength, flashDuration, groundPos, throwDistance,
   launchVelocity, flightTime, selfFlash, knifeReach,
@@ -287,4 +287,123 @@ test('дым: по тем, кто в облаке, пули не проходя�
   host.tick();
   assert.equal(host.players.get('A').alive, true);
   assert.deepEqual(host.players.get('A').nades, { flash: 2, smoke: 1 });
+});
+
+function modeHost(mode, n, opts = {}) {
+  const h = makeHost();
+  const ids = ['A', 'B', 'C', 'D', 'E', 'F'].slice(0, n);
+  ids.forEach((u) => h.host.join(u, u));
+  h.host.applySettings({ mode, ...opts });
+  h.host.rand = () => 0; // перемешивание предсказуемое
+  h.host.handle('A', { t: 'start' });
+  h.advance(5000);
+  const team = (u) => h.host.players.get(u).team;
+  // все на связи: пинг после паузы, чтобы хост не счёл игроков отключившимися
+  const keep = () => { for (const p of h.host.players.values()) if (p.connected) h.host.handle(p.uid, { t: 'ping' }); };
+  return { ...h, team, keep };
+}
+
+test('режим: неизвестный не принимается', () => {
+  const { host } = makeHost();
+  host.applySettings({ mode: 'battle-royale' });
+  assert.equal(host.settings.mode, 'ffa');
+  host.applySettings({ mode: 'teams' });
+  assert.equal(host.settings.mode, 'teams');
+});
+
+test('командный бой: команды поровну, своих не ранить, победа по сумме убийств', () => {
+  const { host, team, last, out } = modeHost('teams', 4, { killLimit: 2 });
+  const a = ['A', 'B', 'C', 'D'].filter((u) => team(u) === 'a');
+  const b = ['A', 'B', 'C', 'D'].filter((u) => team(u) === 'b');
+  assert.equal(a.length, 2);
+  assert.equal(b.length, 2);
+  assert.equal(last('start').players.find((p) => p.uid === a[0]).team, 'a', 'команды уходят игрокам');
+  host.handle(a[0], { t: 'hit', target: a[1], dmg: 100, zone: 'body', weapon: 'VX-9' });
+  assert.equal(host.players.get(a[1]).hp, 200, 'по своим урона нет');
+  assert.deepEqual(last('blocked'), { t: 'blocked', target: a[1], reason: 'team' });
+  host.handle(a[0], { t: 'hit', target: b[0], dmg: 200, zone: 'head', weapon: 'VX-9' });
+  assert.equal(host.phase, 'match');
+  host.handle(a[1], { t: 'hit', target: b[1], dmg: 200, zone: 'head', weapon: 'VX-9' });
+  assert.equal(host.phase, 'ended', 'лимит набран командой, а не одним игроком');
+  const end = last('end');
+  assert.equal(end.mode, 'teams');
+  assert.equal(end.winner, 'a');
+  assert.deepEqual(end.teams, { a: 2, b: 0 });
+  assert.ok(end.ranking.every((r) => r.team === 'a' || r.team === 'b'));
+  assert.ok(out.length);
+});
+
+test('командный бой: опоздавший идёт в меньшую команду, ничья по времени', () => {
+  const { host, team, advance, last, keep } = modeHost('teams', 3, { durationMin: 1 });
+  const small = ['A', 'B', 'C'].filter((u) => team(u) === 'b').length === 1 ? 'b' : 'a';
+  host.join('D', 'D');
+  assert.equal(team('D'), small);
+  advance(60_000); keep(); host.tick();
+  assert.equal(last('end').winner, 'draw');
+});
+
+test('заражение: один заражённый, у него только нож, удар заражает с одного раза', () => {
+  const { host, team, advance, last, keep } = modeHost('infection', 3);
+  const zs = ['A', 'B', 'C'].filter((u) => team(u) === 'z');
+  assert.equal(zs.length, 1);
+  const z = zs[0];
+  const [h1, h2] = ['A', 'B', 'C'].filter((u) => u !== z);
+  assert.equal(host.players.get(z).hp, INFECTED.hp);
+  assert.deepEqual(host.players.get(z).nades, { flash: 0, smoke: 0 });
+  assert.equal(last('state').players.find((p) => p.uid === z).max, INFECTED.hp);
+  // оружие заражённому не засчитывается, гранат нет
+  host.handle(z, { t: 'hit', target: h1, dmg: 100, zone: 'body', weapon: 'VX-9' });
+  assert.equal(host.players.get(h1).hp, 200);
+  host.handle(z, { t: 'nade', id: 'z1', kind: 'flash' });
+  host.handle(z, { t: 'fx', id: 'z1', kind: 'flash', targets: [{ uid: h1, k: 1 }] });
+  assert.notEqual(last('fx')?.from, z);
+  // заражённые друг друга не бьют, выжившие тоже
+  host.handle(h1, { t: 'hit', target: h2, dmg: 50, zone: 'body', weapon: 'VX-9' });
+  assert.equal(host.players.get(h2).hp, 200);
+  // нож заражённого — с одного удара, выживший становится заражённым
+  host.handle(z, { t: 'hit', target: h1, dmg: 9999, zone: 'body', weapon: KNIFE.name });
+  assert.equal(host.players.get(h1).hp, 0);
+  assert.equal(last('kill').infected, true);
+  assert.equal(team(h1), 'z');
+  advance(6100); keep(); host.tick();
+  const rs = last('respawn');
+  assert.equal(rs.uid, h1);
+  assert.equal(rs.team, 'z');
+  assert.equal(rs.hp, INFECTED.hp);
+  assert.equal(host.phase, 'match');
+  // выживший убивает заражённого: тот возвращается через 3 с и остаётся заражённым
+  host.handle(h2, { t: 'hit', target: z, dmg: 400, zone: 'head', weapon: 'LR-2' });
+  host.handle(h2, { t: 'hit', target: z, dmg: 400, zone: 'head', weapon: 'LR-2' });
+  assert.equal(last('kill').victim, z);
+  assert.equal(last('kill').infected, undefined);
+  assert.equal(last('kill').respawnMs, INFECTED.respawnSec * 1000);
+  advance(2000); // защита только что вернувшегося h1 прошла
+  host.handle(h1, { t: 'hit', target: h2, dmg: INFECTED.dmg, zone: 'body', weapon: KNIFE.name });
+  assert.equal(host.phase, 'ended', 'выживших не осталось');
+  const end = last('end');
+  assert.equal(end.reason, 'infected');
+  assert.equal(end.winner, 'z');
+  assert.equal(end.ranking.find((r) => r.uid === z).startTeam, 'z');
+  assert.equal(end.ranking.find((r) => r.uid === h1).startTeam, 'h', 'заражённый по ходу матча начинал выжившим');
+});
+
+test('заражение: время вышло — выжившие победили; заражённый ушёл — заражается другой', () => {
+  const { host, team, advance, last, keep } = modeHost('infection', 3, { durationMin: 1 });
+  const z = ['A', 'B', 'C'].find((u) => team(u) === 'z');
+  host.leave(z);
+  host.tick();
+  const tm = last('team');
+  assert.ok(tm && tm.team === 'z' && tm.uid !== z);
+  assert.equal(host.players.get(tm.uid).hp, INFECTED.hp);
+  assert.equal(host.phase, 'match');
+  advance(60_000); keep(); host.tick();
+  assert.equal(last('end').reason, 'time');
+  assert.equal(last('end').winner, 'h');
+});
+
+test('заражение: 6 игроков — двое заражённых; опоздавший — заражённый', () => {
+  const { host, team } = modeHost('infection', 6);
+  assert.equal(['A', 'B', 'C', 'D', 'E', 'F'].filter((u) => team(u) === 'z').length, 2);
+  host.join('G', 'G');
+  assert.equal(team('G'), 'z');
 });

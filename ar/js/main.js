@@ -11,6 +11,7 @@ import { torsoSamplePoly } from './body.js';
 import * as THREE from 'three';
 import { Motion } from './motion.js';
 import { EYE } from './world.js';
+import { INFECTED } from './hostlogic.js';
 import {
   KNIFE, NADES, estimateDistance, viewFovY, viewFocal, nadeStrength, flashDuration, groundPos,
   throwDistance, launchVelocity, flightTime, selfFlash, SMOKE_SELF_R,
@@ -23,6 +24,13 @@ const DEBUG = params.has('debug');
 
 const HIP_SPREAD = { rifle: 0.012, sniper: 0.07, pistol: 0.014 };
 const TRAINING_HP = 200;
+const MODE_NAME = { ffa: 'Каждый за себя', teams: 'Командный бой', infection: 'Заражение' };
+const MODE_HINT = {
+  ffa: 'Каждый сам за себя. Побеждает тот, кто первым наберёт лимит убийств.',
+  teams: 'Две команды, состав случайный. Своих ранить нельзя, убийства считаются на команду.',
+  infection: 'Один игрок заражён, у него только нож. Кого он убьёт, тот тоже становится заражённым. Выжившим нужно продержаться до конца времени.',
+};
+const TEAM_NAME = { a: 'Альфа', b: 'Браво', h: 'Выжившие', z: 'Заражённые' };
 
 const video = $('cam');
 const cam = new Camera(video);
@@ -68,7 +76,9 @@ const S = {
   settings: null,
   endsAt: 0,
   players: new Map(),
-  me: { hp: 200, max: 200, alive: true, protectedUntil: 0, respawnAt: 0 },
+  me: { hp: 200, max: 200, alive: true, protectedUntil: 0, respawnAt: 0, team: null },
+  melee: false,           // заражённый: только нож
+  turned: false,          // меня заразили, после возвращения покажем, кто я теперь
   weaponIdx: 0,
   ammo: WEAPONS.map((w) => w.mag),
   reloadUntil: 0,
@@ -134,6 +144,34 @@ function nextWeapon() { return WEAPONS[(S.weaponIdx + 1) % WEAPONS.length]; }
 function nameOf(uid) {
   if (uid === S.uid) return S.name || 'Вы';
   return S.players.get(uid)?.name || S.lobby.players.find((p) => p.uid === uid)?.name || 'Игрок';
+}
+
+// ---------- режимы ----------
+function gameMode() { return (S.mode === 'online' && S.settings && S.settings.mode) || 'ffa'; }
+function teamOf(uid) { return uid === S.uid ? S.me.team : S.players.get(uid)?.team || null; }
+// свой: в командных режимах та же команда
+function isMate(uid) { return gameMode() !== 'ffa' && uid !== S.uid && !!S.me.team && teamOf(uid) === S.me.team; }
+function isZombie() { return gameMode() === 'infection' && S.me.team === 'z'; }
+function mateText(uid) {
+  const n = nameOf(uid);
+  if (gameMode() === 'infection') return S.me.team === 'z' ? `${n} тоже заражённый` : `${n} тоже выживший, не стреляйте`;
+  return `${n} из вашей команды, не стреляйте`;
+}
+function modeLine(st) {
+  const m = st.mode || 'ffa';
+  const min = `${st.durationMin || 5} мин`;
+  if (m === 'infection') return `${MODE_NAME[m]}, ${min}`;
+  const k = st.killLimit || 10;
+  return `${MODE_NAME[m]}, ${min}, до ${k} ${plural(k, 'убийства', 'убийств', 'убийств')}${m === 'teams' ? ' команды' : ''}`;
+}
+
+// Роль игрока: заражённый дерётся только ножом
+function applyRole() {
+  const z = isZombie();
+  S.melee = z;
+  if (view) view.setMelee(z);
+  hud.setMelee(z);
+  if (z) { S.trigger = false; S.reloadUntil = 0; setAds(false); S.nades = { flash: 0, smoke: 0 }; hud.setNades(S.nades); }
 }
 
 async function requestWakeLock() {
@@ -331,7 +369,11 @@ function onNetMessage(msg) {
     case 'respawn': onRespawnMsg(msg); break;
     case 'fx': onFxMsg(msg); break;
     case 'nadeWarn': onNadeWarn(msg); break;
-    case 'blocked': if (msg.reason === 'smoke') hud.message(`${nameOf(msg.target)} в дыму — попадание не засчитано`, { ms: 1100 }); break;
+    case 'blocked':
+      if (msg.reason === 'smoke') hud.message(`${nameOf(msg.target)} в дыму — попадание не засчитано`, { ms: 1100 });
+      else if (msg.reason === 'team') hud.message(mateText(msg.target), { ms: 1100 });
+      break;
+    case 'team': onTeamMsg(msg); break;
     case 'end': showResults(msg); break;
     default: break;
   }
@@ -390,12 +432,17 @@ function renderLobby() {
   $('host-settings').hidden = !isHost;
   $('guest-settings').hidden = isHost;
   const st = L.settings || {};
+  const mode = st.mode || 'ffa';
   if (isHost) {
+    $('set-mode').value = mode;
     $('set-duration').value = String(st.durationMin || 5);
     $('set-kills').value = String(st.killLimit || 10);
+    $('lbl-kills').hidden = mode === 'infection';
+    $('kills-label').textContent = mode === 'teams' ? 'Убийств на команду' : 'Убийств до победы';
   } else {
-    $('guest-settings').textContent = `${st.durationMin || 5} мин, до ${st.killLimit || 10} убийств`;
+    $('guest-settings').textContent = modeLine(st);
   }
+  $('mode-hint').textContent = MODE_HINT[mode] || '';
 
   // старт
   const start = $('btn-start');
@@ -406,7 +453,7 @@ function renderLobby() {
   if (L.phase === 'match') note = 'Матч уже идёт';
   else if (players.length < 2) note = 'Нужно минимум 2 игрока. Отправьте друзьям код комнаты.';
   else if (notReady.length) note = `Ждём камеру: ${notReady.join(', ')}`;
-  else if (noScan.length) note = `Без скана одежды: ${noScan.join(', ')}. Попадания по ним могут не засчитываться.`;
+  else if (noScan.length) note = `Без скана одежды: ${noScan.join(', ')}. ${mode === 'ffa' ? 'Попадания по ним могут не засчитываться.' : 'Их не получится отличить от своих, попадания могут не засчитываться.'}`;
   else if (!isHost) note = 'Все готовы. Ждём, когда создатель комнаты начнёт матч.';
   $('lobby-note').textContent = note;
   start.disabled = !(players.length >= 2 && notReady.length === 0 && L.phase !== 'match');
@@ -426,10 +473,11 @@ $('btn-prep').addEventListener('click', async () => {
   renderLobby();
 });
 
+$('set-mode').addEventListener('change', sendSettings);
 $('set-duration').addEventListener('change', sendSettings);
 $('set-kills').addEventListener('change', sendSettings);
 function sendSettings() {
-  S.net && S.net.send({ t: 'settings', settings: { durationMin: Number($('set-duration').value), killLimit: Number($('set-kills').value) } });
+  S.net && S.net.send({ t: 'settings', settings: { mode: $('set-mode').value, durationMin: Number($('set-duration').value), killLimit: Number($('set-kills').value) } });
 }
 
 $('btn-start').addEventListener('click', () => {
@@ -536,6 +584,7 @@ function resetLoadout() {
   hud.setWeapon(weapon(), nextWeapon());
   hud.setAmmo(S.ammo[0], weapon().mag);
   hud.setAimActive(false);
+  applyRole();
 }
 
 async function enterMatch(msg) {
@@ -552,7 +601,11 @@ async function enterMatch(msg) {
   S.players.clear();
   for (const p of msg.players) S.players.set(p.uid, { ...p });
   const me = S.players.get(S.uid);
-  S.me = { hp: me ? me.hp : msg.settings.maxHp, max: msg.settings.maxHp, alive: me ? me.alive : true, protectedUntil: performance.now() + msg.settings.protectSec * 1000, respawnAt: 0 };
+  S.me = {
+    hp: me ? me.hp : msg.settings.maxHp, max: (me && me.max) || msg.settings.maxHp, alive: me ? me.alive : true,
+    protectedUntil: performance.now() + msg.settings.protectSec * 1000, respawnAt: 0, team: me ? me.team || null : null,
+  };
+  S.turned = false;
   resetLoadout();
   hud.reset();
   hud.setHp(S.me.hp, S.me.max);
@@ -561,14 +614,31 @@ async function enterMatch(msg) {
   $('pause').hidden = true;
   showScreen('game');
   requestWakeLock();
-  const n = S.players.size;
-  hud.banner('Свободная игра', 'Бой!', `${n} ${plural(n, 'игрок', 'игрока', 'игроков')}, до ${msg.settings.killLimit} убийств`);
+  matchBanner(msg.settings);
+}
+
+function matchBanner(st) {
+  const all = [...S.players.values()];
+  const n = all.length;
+  const k = st.killLimit;
+  const names = (list) => list.map((p) => p.name).join(', ');
+  const mode = st.mode || 'ffa';
+  if (mode === 'teams') {
+    const mates = all.filter((p) => p.uid !== S.uid && p.team === S.me.team);
+    hud.banner(MODE_NAME.teams, `Команда ${TEAM_NAME[S.me.team] || ''}`, mates.length ? `Свои: ${names(mates)}` : `До ${k} ${plural(k, 'убийства', 'убийств', 'убийств')} команды`);
+  } else if (mode === 'infection') {
+    const zs = all.filter((p) => p.team === 'z' && p.uid !== S.uid);
+    if (S.me.team === 'z') hud.banner(MODE_NAME.infection, 'Вы заражённый', 'Догоните и ударьте ножом: каждый убитый станет заражённым');
+    else hud.banner(MODE_NAME.infection, 'Выживите', `${zs.length > 1 ? 'Заражённые' : 'Заражённый'}: ${names(zs)}. Продержитесь ${st.durationMin} мин`);
+  } else {
+    hud.banner(MODE_NAME.ffa, 'Бой!', `${n} ${plural(n, 'игрок', 'игрока', 'игроков')}, до ${k} ${plural(k, 'убийства', 'убийств', 'убийств')}`);
+  }
 }
 
 function startTraining() {
   S.mode = 'training';
   S.players.clear();
-  S.me = { hp: TRAINING_HP, max: TRAINING_HP, alive: true, protectedUntil: 0, respawnAt: 0 };
+  S.me = { hp: TRAINING_HP, max: TRAINING_HP, alive: true, protectedUntil: 0, respawnAt: 0, team: null };
   S.training = { hp: TRAINING_HP, kills: 0, startedAt: performance.now(), smokeUntil: 0 };
   resetLoadout();
   hud.reset();
@@ -592,8 +662,26 @@ function ranking() {
   return [...S.players.values()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || (b.dmg || 0) - (a.dmg || 0));
 }
 
+function teamKills(team) {
+  let n = 0;
+  for (const p of S.players.values()) if (p.team === team) n += p.kills || 0;
+  return n;
+}
+
 function updateScoreHud() {
   if (S.mode !== 'online') return;
+  const mode = gameMode();
+  if (mode === 'teams') {
+    const my = S.me.team || 'a', other = my === 'a' ? 'b' : 'a';
+    hud.setTeamScore(teamKills(my), teamKills(other), `${TEAM_NAME[my]}, до ${S.settings.killLimit}`);
+    return;
+  }
+  if (mode === 'infection') {
+    const on = [...S.players.values()].filter((p) => p.connected !== false);
+    const humans = on.filter((p) => p.team === 'h').length;
+    hud.setScore(humans, on.length, S.me.team === 'z' ? 'выживших осталось' : 'выживших, включая вас', 0);
+    return;
+  }
   const r = ranking();
   const me = S.players.get(S.uid);
   const place = r.findIndex((p) => p.uid === S.uid) + 1;
@@ -611,6 +699,8 @@ function onState(msg) {
   const me = S.players.get(S.uid);
   if (me) {
     S.me.hp = me.hp;
+    if (me.max) S.me.max = me.max;
+    if (me.team !== undefined && me.team !== S.me.team) { S.me.team = me.team; applyRole(); }
     if (me.alive && !S.me.alive) onRespawnMsg({ uid: S.uid, hp: me.hp, protectMs: 0 });
     hud.setHp(S.me.hp, S.me.max);
   }
@@ -635,10 +725,14 @@ function onKillMsg(msg) {
   const killer = S.players.get(msg.killer);
   const victim = S.players.get(msg.victim);
   if (killer) killer.kills = (killer.kills || 0) + 1; // точные числа сразу придут в state
-  if (victim) { victim.alive = false; victim.hp = 0; }
+  if (victim) { victim.alive = false; victim.hp = 0; if (msg.infected) victim.team = 'z'; }
   hud.feed(msg.killer, msg.victim, msg.weapon, msg.zone === 'head', S.uid, nameOf);
+  if (msg.infected && msg.victim !== S.uid && msg.killer !== S.uid && S.me.team === 'h') {
+    const left = [...S.players.values()].filter((p) => p.connected !== false && p.team === 'h').length;
+    hud.message(`${nameOf(msg.victim)} заражён. Выживших: ${left}`, { warn: true, ms: 1800 });
+  }
   if (msg.killer === S.uid) {
-    hud.banner('Убийство', nameOf(msg.victim), msg.zone === 'head' ? 'В голову' : '');
+    hud.banner(msg.infected ? 'Заражение' : 'Убийство', nameOf(msg.victim), msg.infected ? 'Теперь заражённый' : msg.zone === 'head' ? 'В голову' : '');
     hud.hitmarker('kill');
     sfx.kill();
     vibrate([30, 40, 30]);
@@ -652,7 +746,11 @@ function onKillMsg(msg) {
     setAds(false);
     hud.setHp(0, S.me.max);
     hud.message('');
-    hud.death(true, `От игрока ${nameOf(msg.killer)}${msg.zone === 'head' ? ', выстрел в голову' : ''}`);
+    if (msg.infected) {
+      S.me.team = 'z';
+      S.turned = true;
+      hud.death(true, `Заразил игрок ${nameOf(msg.killer)}`, 'Вы заражены', 'до возвращения заражённым');
+    } else hud.death(true, `От игрока ${nameOf(msg.killer)}${msg.zone === 'head' ? ', выстрел в голову' : ''}`);
     video.classList.add('dead');
     if (view) view.hidden = true;
     sfx.death();
@@ -662,21 +760,45 @@ function onKillMsg(msg) {
 
 function onRespawnMsg(msg) {
   const p = S.players.get(msg.uid);
-  if (p) { p.alive = true; p.hp = msg.hp; }
+  if (p) { p.alive = true; p.hp = msg.hp; if (msg.team !== undefined) p.team = msg.team; if (msg.max) p.max = msg.max; }
   if (msg.uid !== S.uid) return;
   S.me.alive = true;
   S.me.hp = msg.hp;
+  if (msg.max) S.me.max = msg.max;
+  if (msg.team !== undefined) S.me.team = msg.team;
   S.me.protectedUntil = performance.now() + (msg.protectMs || 0);
   S.ammo = WEAPONS.map((w) => w.mag);
   S.reloadUntil = 0;
   S.nades = freshNades();
   hud.setNades(S.nades);
+  applyRole();
+  if (S.turned && isZombie()) {
+    S.turned = false;
+    hud.banner(MODE_NAME.infection, 'Вы заражённый', 'Только нож, удар убивает с одного раза');
+  }
   if (view) { view.cancelReload(); view.action = null; view.hidden = false; }
   hud.setAmmo(S.ammo[S.weaponIdx], weapon().mag);
   hud.setHp(S.me.hp, S.me.max);
   hud.death(false);
   video.classList.remove('dead');
   sfx.respawn();
+}
+
+// Заражённый вышел из игры — хост заразил другого
+function onTeamMsg(msg) {
+  const p = S.players.get(msg.uid);
+  if (p) { p.team = msg.team; p.hp = msg.hp; p.max = msg.max; }
+  if (msg.uid === S.uid) {
+    S.me.team = msg.team;
+    S.me.hp = msg.hp;
+    S.me.max = msg.max;
+    hud.setHp(S.me.hp, S.me.max);
+    applyRole();
+    hud.banner(MODE_NAME.infection, 'Вы заражённый', 'Прежний заражённый вышел из игры. Теперь охотитесь вы');
+  } else if (msg.team === 'z') {
+    hud.message(`${nameOf(msg.uid)} теперь заражённый`, { warn: S.me.team === 'h', ms: 1800 });
+  }
+  updateScoreHud();
 }
 
 function clearWorld() {
@@ -693,15 +815,45 @@ function showResults(msg) {
   const r = msg.ranking || [];
   const mine = r.find((x) => x.uid === S.uid);
   const title = $('res-title');
-  const win = mine && mine.place === 1;
-  title.textContent = win ? 'Победа' : mine ? `${mine.place} место` : 'Матч окончен';
-  title.classList.toggle('win', !!win);
+  const mode = msg.mode || 'ffa';
+  const myTeam = mine ? mine.team : S.me.team;
   const lim = S.settings.killLimit;
-  const reason = msg.reason === 'kills' ? `Набран лимит: ${lim} ${plural(lim, 'убийство', 'убийства', 'убийств')}` : 'Время матча вышло';
-  $('res-sub').textContent = `${reason}. Игроков в матче: ${r.length}.`;
-  $('res-list').innerHTML = r.map((p) => `<li class="res-row${p.uid === S.uid ? ' me' : ''}"><span class="r-place">${p.place}</span><span class="r-name">${esc(p.name)}${p.uid === S.uid ? ' <span class="muted">(вы)</span>' : ''}</span><span class="r-kills">${p.kills}</span><span class="r-num">${p.deaths}</span><span class="r-num">${p.dmg}</span></li>`).join('');
+  let win, text, sub;
+  if (mode === 'teams') {
+    const t = msg.teams || { a: 0, b: 0 };
+    const other = myTeam === 'a' ? 'b' : 'a';
+    win = msg.winner === myTeam;
+    text = msg.winner === 'draw' ? 'Ничья' : win ? 'Победа' : 'Поражение';
+    const head = `${TEAM_NAME[myTeam] || 'Ваша команда'} ${t[myTeam] || 0} : ${t[other] || 0} ${TEAM_NAME[other]}`;
+    sub = `${head}. ${msg.reason === 'kills' ? `Набран лимит: ${lim} ${plural(lim, 'убийство', 'убийства', 'убийств')}` : 'Время матча вышло'}.`;
+  } else if (mode === 'infection') {
+    // выжившие побеждают, если кто-то продержался; заражённые — если заразили всех.
+    // Заражённый по ходу матча не выжил: для него это поражение
+    win = msg.winner === 'h' ? myTeam === 'h' : (mine ? mine.startTeam : myTeam) === 'z';
+    text = win ? 'Победа' : 'Поражение';
+    const alive = r.filter((p) => p.team === 'h').map((p) => p.name);
+    sub = msg.winner === 'h' ? `Время вышло, выжившие продержались: ${alive.join(', ')}.` : 'Выживших не осталось, заражены все.';
+  } else {
+    win = mine && mine.place === 1;
+    text = win ? 'Победа' : mine ? `${mine.place} место` : 'Матч окончен';
+    const reason = msg.reason === 'kills' ? `Набран лимит: ${lim} ${plural(lim, 'убийство', 'убийства', 'убийств')}` : 'Время матча вышло';
+    sub = `${reason}. Игроков в матче: ${r.length}.`;
+  }
+  title.textContent = text;
+  title.classList.toggle('win', !!win);
+  $('res-sub').textContent = sub;
+  const dot = (p) => {
+    if (mode === 'teams') return `<i class="tdot ${p.team === myTeam ? 'mate' : 'foe'}"></i>`;
+    if (mode === 'infection') return `<i class="tdot ${p.team === 'z' ? 'z' : 'h'}" title="${p.team === 'z' ? 'Заражённый' : 'Выживший'}"></i>`;
+    return '';
+  };
+  $('res-list').innerHTML = r.map((p) => `<li class="res-row${p.uid === S.uid ? ' me' : ''}"><span class="r-place">${p.place}</span><span class="r-name">${dot(p)}${esc(p.name)}${p.uid === S.uid ? ' <span class="muted">(вы)</span>' : ''}</span><span class="r-kills">${p.kills}</span><span class="r-num">${p.deaths}</span><span class="r-num">${p.dmg}</span></li>`).join('');
   const acc = S.stats.shots ? Math.round((S.stats.hits / S.stats.shots) * 100) : 0;
-  $('res-stats').innerHTML = `<div><b>${S.stats.hits}/${S.stats.shots}</b><span>Попадания</span></div><div><b>${acc}%</b><span>Точность</span></div><div><b>${S.stats.heads}</b><span>В голову</span></div>`;
+  const cell = (v, label) => `<div><b>${v}</b><span>${label}</span></div>`;
+  // без выстрелов (заражённый с ножом) точность ничего не говорит — показываем бой целиком
+  $('res-stats').innerHTML = S.stats.shots || !mine
+    ? cell(`${S.stats.hits}/${S.stats.shots}`, 'Попадания') + cell(`${acc}%`, 'Точность') + cell(S.stats.heads, 'В голову')
+    : cell(mine.kills, mode === 'infection' && myTeam === 'z' ? 'Заражено' : 'Убийства') + cell(mine.deaths, 'Смерти') + cell(mine.dmg, 'Урон');
   $('btn-again').textContent = S.isHost ? 'Собрать новый матч' : 'В лобби';
   showScreen('result');
   if (win) sfx.kill();
@@ -715,6 +867,7 @@ $('btn-res-exit').addEventListener('click', () => leaveRoom());
 
 // ================= Стрельба =================
 function setAds(on) {
+  if (S.melee) on = false;
   S.ads = on;
   view && view.setAds(on);
   hud.setAimActive(on);
@@ -722,7 +875,7 @@ function setAds(on) {
 
 function startReload() {
   const w = weapon();
-  if (S.reloadUntil || S.ammo[S.weaponIdx] >= w.mag || !S.me.alive || (view && (view.swap || view.action))) return;
+  if (S.melee || S.reloadUntil || S.ammo[S.weaponIdx] >= w.mag || !S.me.alive || (view && (view.swap || view.action))) return;
   S.reloadUntil = performance.now() + w.reload * 1000;
   setAds(false);
   view && view.startReload(w.reload);
@@ -731,7 +884,7 @@ function startReload() {
 }
 
 function swapWeapon() {
-  if (!S.me.alive || (view && view.action)) return;
+  if (S.melee || !S.me.alive || (view && view.action)) return;
   S.reloadUntil = 0;
   view && view.cancelReload();
   S.weaponIdx = (S.weaponIdx + 1) % WEAPONS.length;
@@ -744,6 +897,7 @@ function swapWeapon() {
 }
 
 function tryFire(now) {
+  if (S.melee) { knife(); return; } // у заражённого кнопка огня — удар ножом
   const w = weapon();
   if (!S.me.alive || S.reloadUntil || (view && (view.swap || view.action))) return;
   if (now - S.lastShot < 60000 / w.rpm) return;
@@ -818,6 +972,7 @@ function applyHit(tgt, hit, x, y) {
       return;
     }
     const vp = S.players.get(victim);
+    if (isMate(victim)) { hud.message(mateText(victim), { ms: 1000 }); if (!melee) hud.puff(x, y); return; }
     if (!vp || !vp.alive) { hud.message(`${vp ? vp.name : 'Игрок'} уже выбыл`, { ms: 900 }); return; }
     if (!melee && now < (vp.smokeUntil || 0)) { hud.message(`${vp.name} в дыму — не видно`, { ms: 900 }); hud.puff(x, y); return; }
     if (!melee) { S.stats.hits++; if (head) S.stats.heads++; }
@@ -825,7 +980,7 @@ function applyHit(tgt, hit, x, y) {
     vp.hp = Math.max(0, vp.hp - dmg);
     hud.hitmarker(head ? 'head' : '');
   }
-  hud.damageNumber(x, y, dmg, zone, melee ? 'нож' : head ? 'в голову' : '');
+  hud.damageNumber(x, y, dmg, zone, melee ? (S.melee ? 'заражение' : 'нож') : head ? 'в голову' : '');
   if (melee) sfx.knifeHit(); else if (head) sfx.headshot(); else sfx.hit();
   vibrate(melee ? 40 : 18);
 }
@@ -855,12 +1010,13 @@ function knifeStrike() {
   const tgt = det.targetAt(0.5, 0.5, 0.12, 500);
   if (!tgt) return;
   const d = distOf(tgt.body);
-  if (d > KNIFE.range) { hud.message(`Слишком далеко для ножа (~${d.toFixed(1)} м)`, { ms: 900 }); return; }
-  applyHit(tgt, { dmg: KNIFE.dmg, zone: 'body', weapon: KNIFE.name, melee: true }, W / 2, H / 2);
+  const reach = S.melee ? INFECTED.reach : KNIFE.range; // заражённый бьёт с рывка
+  if (d > reach) { hud.message(`Слишком далеко для ножа (~${d.toFixed(1)} м)`, { ms: 900 }); return; }
+  applyHit(tgt, { dmg: S.melee ? INFECTED.dmg : KNIFE.dmg, zone: 'body', weapon: KNIFE.name, melee: true }, W / 2, H / 2);
 }
 
 function throwNade(kind) {
-  if (!canAct() || !NADES[kind]) return;
+  if (S.melee || !canAct() || !NADES[kind]) return;
   const unlimited = S.mode === 'training';
   if (!unlimited && !(S.nades[kind] > 0)) { hud.message(`${NADES[kind].name}: нет в запасе`, { ms: 900 }); sfx.dry(); return; }
   S.trigger = false;
@@ -1038,9 +1194,13 @@ function updateTags(W, H, now) {
     ids = bodies.map(() => ({ name: 'Манекен', status: smoked ? 'в дыму' : '', hp: S.training.hp, max: TRAINING_HP, smoked }));
   } else {
     const opps = [...S.players.values()].filter((p) => p.uid !== S.uid && p.connected !== false);
+    const mode = gameMode();
     const info = (p) => {
       const smoked = now < (p.smokeUntil || 0);
-      return { name: p.name, status: !p.alive ? 'выбыл' : smoked ? 'в дыму' : '', hp: p.hp, max: S.me.max, dead: !p.alive, smoked };
+      const mate = isMate(p.uid);
+      const zombie = mode === 'infection' && p.team === 'z';
+      const role = mode === 'infection' ? (zombie ? 'заражённый' : mate ? 'выживший' : '') : mate ? 'свой' : '';
+      return { name: p.name, status: !p.alive ? 'выбыл' : smoked ? 'в дыму' : role, hp: p.hp, max: p.max || S.settings.maxHp, dead: !p.alive, smoked, mate, zombie };
     };
     if (opps.length === 1) {
       ids = bodies.map(() => info(opps[0]));
@@ -1068,7 +1228,7 @@ function updateTags(W, H, now) {
     if (clouds.some((c) => Math.hypot(p.x - c.x, chest - c.y) < c.r)) return;
     const d = ids[i];
     if (!d) return; // некого подписать (соперников нет на связи)
-    out.push({ x: Math.min(W - 60, Math.max(60, p.x)), y: Math.max(132, p.y), name: d.name, status: d.status, hp: d.hp, max: d.max, unknown: d.unknown || d.dead, dead: d.dead, smoked: d.smoked });
+    out.push({ x: Math.min(W - 60, Math.max(60, p.x)), y: Math.max(132, p.y), name: d.name, status: d.status, hp: d.hp, max: d.max, unknown: d.unknown || d.dead, dead: d.dead, smoked: d.smoked, mate: d.mate, zombie: d.zombie });
   });
   hud.tags(out);
 }
@@ -1182,8 +1342,10 @@ $('btn-pause').addEventListener('click', () => {
   S.trigger = false;
   const board = $('pause-board');
   if (S.mode === 'online') {
-    board.innerHTML = '<div class="pb-row pb-head"><span>Игрок</span><span>Убийства</span><span>Смерти</span></div>' +
-      ranking().map((p) => `<div class="pb-row${p.uid === S.uid ? ' me' : ''}"><span>${esc(p.name)}${p.uid === S.uid ? ' (вы)' : ''}</span><span>${p.kills}</span><span>${p.deaths}</span></div>`).join('');
+    const mode = gameMode();
+    const dot = (p) => mode === 'teams' ? `<i class="tdot ${p.team === S.me.team ? 'mate' : 'foe'}"></i>` : mode === 'infection' ? `<i class="tdot ${p.team === 'z' ? 'z' : 'h'}"></i>` : '';
+    board.innerHTML = `<div class="pb-row pb-head"><span>${esc(modeLine(S.settings))}</span><span>Убийства</span><span>Смерти</span></div>` +
+      ranking().map((p) => `<div class="pb-row${p.uid === S.uid ? ' me' : ''}"><span>${dot(p)}${esc(p.name)}${p.uid === S.uid ? ' (вы)' : ''}</span><span>${p.kills}</span><span>${p.deaths}</span></div>`).join('');
     $('btn-quit').textContent = S.isHost ? 'Выйти (комната закроется для всех)' : 'Выйти из матча';
   } else {
     board.innerHTML = `<div class="pb-row"><span>Целей поражено</span><span></span><span>${S.training.kills}</span></div><div class="pb-row"><span>Попадания из выстрелов</span><span></span><span>${S.stats.hits}/${S.stats.shots}</span></div>`;
