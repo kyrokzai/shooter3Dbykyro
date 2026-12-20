@@ -3,7 +3,7 @@ import { Camera, cameraErrorText } from './camera.js';
 import { Detector } from './detector.js';
 import { View3D } from './view3d.js';
 import { Hud } from './hud.js';
-import { Sfx, vibrate } from './audio.js';
+import { Sfx, vibrate, buzz } from './audio.js';
 import { Net, normalizeCode } from './net.js';
 import { WEAPONS, rollDamage } from './weapons.js';
 import { identify } from './signature.js';
@@ -31,6 +31,8 @@ const MODE_HINT = {
   infection: 'Один игрок заражён, у него только нож. Кого он убьёт, тот тоже становится заражённым. Выжившим нужно продержаться до конца времени.',
 };
 const TEAM_NAME = { a: 'Альфа', b: 'Браво', h: 'Выжившие', z: 'Заражённые' };
+const DIR_MS = 1600;     // сколько держится дуга «откуда стреляют»
+const SEEN_MS = 20000;   // направление на игрока, которого видели в кадре не раньше этого, считаем известным
 
 const video = $('cam');
 const cam = new Camera(video);
@@ -100,6 +102,8 @@ const S = {
   myNades: new Map(),     // свои гранаты в полёте и дымы: id → {kind, land, cands, ...}
   lastKnife: 0,
   smokeUntil: 0,          // я внутри облака дыма
+  seen: new Map(),        // uid → {x, z, t}: в какой стороне комнаты игрока последний раз видели в кадре
+  hitFrom: new Map(),     // uid → время последнего попадания по мне от этого игрока
 };
 
 // ================= Утилиты UI =================
@@ -606,6 +610,8 @@ async function enterMatch(msg) {
     protectedUntil: performance.now() + msg.settings.protectSec * 1000, respawnAt: 0, team: me ? me.team || null : null,
   };
   S.turned = false;
+  S.seen.clear();
+  S.hitFrom.clear();
   resetLoadout();
   hud.reset();
   hud.setHp(S.me.hp, S.me.max);
@@ -714,9 +720,13 @@ function onHitMsg(msg) {
     if (!S.me.alive) return;
     S.me.hp = msg.hp;
     hud.setHp(S.me.hp, S.me.max);
-    hud.hurt();
+    const head = msg.zone === 'head';
+    const k = Math.min(1, (msg.dmg || 0) / 80 + (head ? 0.3 : 0));
+    hud.hurt(k);
+    if (view) view.flinch(k);
+    S.hitFrom.set(msg.shooter, performance.now());
     sfx.hurt();
-    vibrate(msg.zone === 'head' ? [60, 40, 60] : 70);
+    buzz(head ? [40, 30, 40] : 30);
     hud.message(`${nameOf(msg.shooter)} попадает${msg.zone === 'head' ? ' в голову' : ''}: −${msg.dmg}`, { warn: true, ms: 1100 });
   }
 }
@@ -735,7 +745,7 @@ function onKillMsg(msg) {
     hud.banner(msg.infected ? 'Заражение' : 'Убийство', nameOf(msg.victim), msg.infected ? 'Теперь заражённый' : msg.zone === 'head' ? 'В голову' : '');
     hud.hitmarker('kill');
     sfx.kill();
-    vibrate([30, 40, 30]);
+    buzz([30, 40, 30]);
   }
   if (msg.victim === S.uid) {
     S.me.alive = false;
@@ -754,7 +764,7 @@ function onKillMsg(msg) {
     video.classList.add('dead');
     if (view) view.hidden = true;
     sfx.death();
-    vibrate(300);
+    buzz([140, 60, 140, 60, 140]);
   }
 }
 
@@ -1065,7 +1075,7 @@ function releaseNade(kind, camPos) {
 function blindMe(k, dur = flashDuration(k)) {
   hud.flash(k, dur, video);
   sfx.deafen(k, dur);
-  vibrate([120, 40, 200]);
+  buzz([120, 40, 200]);
 }
 
 // Кого задело: свежий кадр, если место взрыва в кадре, иначе — кто был виден при броске
@@ -1163,7 +1173,7 @@ function onNadeWarn(msg) {
   if (!S.inGame || !S.me.alive) return;
   hud.nadeWarn(`${msg.kind === 'flash' ? 'Флешка' : 'Дым'} от ${nameOf(msg.from)}`);
   sfx.nadeWarn();
-  vibrate([40, 60, 40]);
+  buzz([40, 60, 40]);
 }
 
 function handleViewEvents() {
@@ -1200,7 +1210,8 @@ function updateTags(W, H, now) {
       const mate = isMate(p.uid);
       const zombie = mode === 'infection' && p.team === 'z';
       const role = mode === 'infection' ? (zombie ? 'заражённый' : mate ? 'выживший' : '') : mate ? 'свой' : '';
-      return { name: p.name, status: !p.alive ? 'выбыл' : smoked ? 'в дыму' : role, hp: p.hp, max: p.max || S.settings.maxHp, dead: !p.alive, smoked, mate, zombie };
+      const shooter = now - (S.hitFrom.get(p.uid) || -1e9) < 1300;
+      return { uid: p.uid, name: p.name, status: !p.alive ? 'выбыл' : smoked ? 'в дыму' : role, hp: p.hp, max: p.max || S.settings.maxHp, dead: !p.alive, smoked, mate, zombie, shooter };
     };
     if (opps.length === 1) {
       ids = bodies.map(() => info(opps[0]));
@@ -1222,15 +1233,39 @@ function updateTags(W, H, now) {
   // своё облако дыма закрывает людей за ним и в нём
   const clouds = view ? view.world.smokeCircles(W, H) : [];
   const out = [];
+  const head = view ? view.world.heading() : null;
+  const f = viewFocal(video.videoWidth, video.videoHeight, W, H, S.zoom);
   bodies.forEach((b, i) => {
     const p = det.toView(b.tag, W, H, S.zoom);
+    // запоминаем, в какой стороне комнаты этот игрок (для дуги «откуда стреляют»)
+    const who = ids[i] && ids[i].uid;
+    if (who && head && video.videoWidth) {
+      const g = groundPos(head, p.x - W / 2, f, 1);
+      S.seen.set(who, { x: g.x, z: g.z, t: now });
+    }
     const chest = p.y + (b.scale * H * S.zoom) / det.frameH;
     if (clouds.some((c) => Math.hypot(p.x - c.x, chest - c.y) < c.r)) return;
     const d = ids[i];
     if (!d) return; // некого подписать (соперников нет на связи)
-    out.push({ x: Math.min(W - 60, Math.max(60, p.x)), y: Math.max(132, p.y), name: d.name, status: d.status, hp: d.hp, max: d.max, unknown: d.unknown || d.dead, dead: d.dead, smoked: d.smoked, mate: d.mate, zombie: d.zombie });
+    out.push({ x: Math.min(W - 60, Math.max(60, p.x)), y: Math.max(132, p.y), name: d.name, status: d.status, hp: d.hp, max: d.max, unknown: d.unknown || d.dead, dead: d.dead, smoked: d.smoked, mate: d.mate, zombie: d.zombie, shooter: d.shooter });
   });
   hud.tags(out);
+}
+
+// Дуги «откуда стреляют»: направление на стрелка, где его последний раз видели в кадре,
+// относительно того, куда телефон смотрит сейчас (поворачивается вместе с телефоном)
+function updateDamageDirs(now) {
+  if (!S.hitFrom.size) { if (hud.dirEls.size) hud.damageDirs([]); return; }
+  const h = view ? view.world.heading() : null;
+  const out = [];
+  for (const [uid, t] of S.hitFrom) {
+    const age = now - t;
+    if (age > DIR_MS) { S.hitFrom.delete(uid); continue; }
+    const s = S.seen.get(uid);
+    if (!h || !s || t - s.t > SEEN_MS) continue;
+    out.push({ id: uid, angle: Math.atan2(h.x * s.z - h.z * s.x, h.x * s.x + h.z * s.z), a: age < 250 ? 1 : 1 - (age - 250) / (DIR_MS - 250) });
+  }
+  hud.damageDirs(out);
 }
 
 function inSmokeCircle(x, y, W, H) {
@@ -1279,6 +1314,7 @@ function gameTick(now, dt) {
   hud.setReload(S.reloadUntil ? 1 - (S.reloadUntil - now) / (w.reload * 1000) : null);
 
   if (S.mode === 'online') {
+    updateDamageDirs(now);
     hud.setTimer(S.endsAt - now);
     if (!S.me.alive) hud.deathCountdown((S.me.respawnAt - now) / 1000);
     hud.protect(S.me.alive && now < S.me.protectedUntil);

@@ -34,8 +34,9 @@ export class Hud {
       nadeBtn: { flash: $('btn-flash'), smoke: $('btn-smoke') }, nadeCnt: { flash: $('cnt-flash'), smoke: $('cnt-smoke') },
       wkind: $('weapon-kind'), wsil: document.querySelector('#wpn-sil use'), swapSil: $('swap-sil'), ring: $('fire-ring'),
       fireIco: $('fire-ico'), fireLabel: $('fire-label'), fireBtn: $('btn-fire'), infected: $('infected'),
-      deathTitle: $('death-title'), deathNote: $('death-note'),
+      deathTitle: $('death-title'), deathNote: $('death-note'), hurt: $('hurt'), dirs: $('dmg-dirs'),
     };
+    this.dirEls = new Map();
     this.ring = { n: -1, mag: 0, reload: null, segs: [] };
     this.blind = { t0: 0, dur: 0, k: 0 };
     this.fogK = 0;
@@ -241,11 +242,39 @@ export class Hud {
     setTimeout(() => p.remove(), 500);
   }
 
-  hurt() {
-    const v = this.el.vignette;
-    v.classList.add('hurt');
-    clearTimeout(this.hurtT);
-    this.hurtT = setTimeout(() => v.classList.remove('hurt'), 90);
+  // В вас попали: красные края экрана, k — сила 0..1 (по урону)
+  hurt(k = 0.6) {
+    const h = this.el.hurt;
+    h.style.transition = 'none';
+    h.style.opacity = Math.min(1, 0.45 + k * 0.55).toFixed(2);
+    void h.offsetWidth;
+    h.style.transition = 'opacity .75s ease-out';
+    h.style.opacity = '0';
+  }
+
+  // Откуда стреляют: [{id, angle (рад, 0 — прямо, + вправо), a (непрозрачность 0..1)}]
+  damageDirs(list) {
+    const seen = new Set();
+    for (const d of list) {
+      seen.add(d.id);
+      let el = this.dirEls.get(d.id);
+      if (!el) {
+        const gid = `dg${this.dirEls.size}${Math.random().toString(36).slice(2, 6)}`;
+        el = document.createElementNS(SVGNS, 'svg');
+        el.setAttribute('class', 'dmg-dir');
+        el.setAttribute('viewBox', '-100 -100 200 200');
+        el.setAttribute('aria-hidden', 'true');
+        el.innerHTML = `<defs><linearGradient id="${gid}" gradientUnits="userSpaceOnUse" x1="-42" y1="0" x2="42" y2="0">`
+          + '<stop offset="0" stop-color="#f0533f" stop-opacity="0"/><stop offset=".3" stop-color="#f0533f"/><stop offset=".7" stop-color="#f0533f"/><stop offset="1" stop-color="#f0533f" stop-opacity="0"/></linearGradient></defs>'
+          + `<path d="M -39.05 -87.7 A 96 96 0 0 1 39.05 -87.7" stroke="url(#${gid})" stroke-width="11"/>`
+          + `<path d="M -20.32 -81.5 A 84 84 0 0 1 20.32 -81.5" stroke="url(#${gid})" stroke-width="4" opacity=".75"/>`;
+        this.el.dirs.appendChild(el);
+        this.dirEls.set(d.id, el);
+      }
+      el.style.transform = `rotate(${(d.angle * 180 / Math.PI).toFixed(1)}deg)`;
+      el.style.opacity = Math.max(0, Math.min(1, d.a)).toFixed(2);
+    }
+    for (const [id, el] of this.dirEls) if (!seen.has(id)) { el.remove(); this.dirEls.delete(id); }
   }
 
   protect(on) { this.el.protect.classList.toggle('on', on); }
@@ -311,6 +340,7 @@ export class Hud {
       t.el.classList.toggle('dead', !!d.dead);
       t.el.classList.toggle('mate', !!d.mate);
       t.el.classList.toggle('zombie', !!d.zombie);
+      t.el.classList.toggle('shooter', !!d.shooter);
       if (t.name.textContent !== d.name) t.name.textContent = d.name;
       const st = d.status || '';
       if (t.status.textContent !== st) t.status.textContent = st;
@@ -344,5 +374,8 @@ export class Hud {
     this.el.fog.style.opacity = 0;
     this.el.warn.hidden = true;
     this.setReload(null);
+    this.el.hurt.style.transition = 'none';
+    this.el.hurt.style.opacity = '0';
+    this.damageDirs([]);
   }
 }

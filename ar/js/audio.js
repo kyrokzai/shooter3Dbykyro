@@ -201,3 +201,35 @@ export class Sfx {
 }
 
 export const vibrate = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch {} };
+
+// Отклик на важные события (в вас попали, гибель, вспышка). Android — вибрация.
+// iPhone: Safari не умеет вибрировать, но с iOS 17.4 переключатель <input type=checkbox switch>
+// даёт системный «тик» при нажатии. Это неофициальный приём: на части версий iOS может не сработать.
+const canVibrate = typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
+const touchDevice = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+let tickEl = null;
+function iosTick() {
+  try {
+    if (!tickEl) {
+      tickEl = document.createElement('label');
+      tickEl.setAttribute('aria-hidden', 'true');
+      tickEl.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;z-index:-1';
+      const inp = document.createElement('input');
+      inp.type = 'checkbox';
+      inp.setAttribute('switch', '');
+      inp.tabIndex = -1;
+      tickEl.appendChild(inp);
+      document.body.appendChild(tickEl);
+    }
+    tickEl.click();
+    // нажатие переводит фокус на скрытый переключатель — возвращаем
+    const inp = tickEl.firstChild;
+    if (document.activeElement === inp) inp.blur();
+  } catch {}
+}
+export function buzz(p) {
+  if (canVibrate) { vibrate(p); return; }
+  if (!touchDevice) return;
+  const pulses = Math.min(3, Array.isArray(p) ? Math.ceil(p.length / 2) : 1);
+  for (let i = 0; i < pulses; i++) setTimeout(iosTick, i * 110);
+}

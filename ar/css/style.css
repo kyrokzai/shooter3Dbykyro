@@ -244,7 +244,13 @@ select {
 
 #vignette { position: absolute; inset: 0; opacity: 0; transition: opacity .35s;
   background: radial-gradient(ellipse at center, rgba(240, 40, 20, 0) 45%, rgba(170, 20, 8, .58) 100%); }
-#vignette.hurt { transition: none; opacity: 1; }
+#hurt { position: absolute; inset: 0; opacity: 0;
+  background: radial-gradient(ellipse at center, rgba(240, 40, 20, 0) 38%, rgba(190, 22, 8, .72) 100%); box-shadow: inset 0 0 0 3px rgba(240, 83, 63, .6); }
+/* откуда стреляют: дуга вокруг прицела, повёрнута в сторону стрелка */
+#dmg-dirs { position: absolute; inset: 0; }
+.dmg-dir { position: absolute; left: 50%; top: 50%; width: 64vmin; height: 64vmin; margin: -32vmin 0 0 -32vmin; overflow: visible;
+  filter: drop-shadow(0 0 6px rgba(240, 60, 30, .7)); }
+.dmg-dir path { fill: none; }
 #vignette.low { opacity: .65; animation: pulse 1.1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
 #protect { position: absolute; inset: 0; opacity: 0; transition: opacity .4s; box-shadow: inset 0 0 0 3px rgba(95, 198, 232, .75), inset 0 0 80px rgba(95, 198, 232, .32); }
@@ -317,6 +323,10 @@ select {
 .tag.mate::after, .tag.mate .tag-bar i { background: var(--friend); }
 .tag.mate .tag-name { color: var(--friend); }
 .tag.zombie .tag-status { color: var(--ok); }
+.tag.shooter .tag-name { color: var(--hostile); }
+.tag.shooter::before { content: ""; position: absolute; left: 50%; top: 50%; width: 120%; height: 150%; transform: translate(-50%, -50%);
+  border: 2px solid var(--hostile); border-radius: 4px; animation: shooterpulse .5s ease-out infinite alternate; }
+@keyframes shooterpulse { from { opacity: 1; } to { opacity: .25; } }
 
 /* левый верхний угол: пауза, время, здоровье, лента */
 .hud-tl { position: absolute; top: calc(10px + var(--sat)); left: calc(14px + var(--sal)); display: flex; align-items: center; gap: 12px; }
@@ -518,6 +528,6 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #vignette.low, #nade-warn, #fog i, #rotate svg { animation: none; }
+  #vignette.low, #nade-warn, #fog i, #rotate svg, .tag.shooter::before { animation: none; }
   .feed-item { animation: none; }
 }

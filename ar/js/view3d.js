@@ -187,6 +187,17 @@ export class View3D {
 
   setAds(on) { this.adsTarget = on && !this.melee ? 1 : 0; }
 
+  // Попадание по игроку: оружие дёргает в случайную сторону (k — сила 0..1)
+  flinch(k = 0.5) {
+    const s = 0.5 + k;
+    const r = this.recoil;
+    r.pitch += 0.045 * s;
+    r.yaw += (Math.random() - 0.5) * 0.09 * s;
+    r.roll += (Math.random() - 0.5) * 0.12 * s;
+    r.z += 0.012 * s;
+    this.sprintBlock = Math.max(this.sprintBlock, 0.4);
+  }
+
   setMelee(on) {
     this.melee = !!on;
     if (on) { this.cancelReload(); this.swap = null; this.bolt = null; this.adsTarget = 0; }
