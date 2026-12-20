@@ -1,6 +1,25 @@
 // Игровой интерфейс поверх камеры
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const SVGNS = 'http://www.w3.org/2000/svg';
+
+// силуэт оружия по id или по названию из ленты убийств
+const SIL = { rifle: 'w-rifle', sniper: 'w-sniper', pistol: 'w-pistol', 'VX-9': 'w-rifle', 'LR-2': 'w-sniper', 'P-17': 'w-pistol' };
+const icon = (id, cls) => `<svg class="${cls}" aria-hidden="true"><use href="#${id}"/></svg>`;
+
+// Сегменты кольца вокруг кнопки огня: n дуг радиуса r с зазором gap (в градусах)
+export function ringArcs(n, r = 45, gap = null) {
+  const step = 360 / n;
+  const g = gap ?? Math.min(6, Math.max(1.6, step * 0.18));
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const a0 = (-90 + i * step + g / 2) * Math.PI / 180;
+    const a1 = (-90 + (i + 1) * step - g / 2) * Math.PI / 180;
+    const p = (a) => `${(r * Math.cos(a)).toFixed(2)} ${(r * Math.sin(a)).toFixed(2)}`;
+    out.push(`M${p(a0)}A${r} ${r} 0 ${step - g > 180 ? 1 : 0} 1 ${p(a1)}`);
+  }
+  return out;
+}
 
 export class Hud {
   constructor() {
@@ -13,7 +32,9 @@ export class Hud {
       aim: $('btn-aim'), ammoCount: document.querySelector('.ammo-count'),
       flash: $('flash'), after: $('afterimage'), fog: $('fog'), warn: $('nade-warn'), warnText: $('nade-warn-text'),
       nadeBtn: { flash: $('btn-flash'), smoke: $('btn-smoke') }, nadeCnt: { flash: $('cnt-flash'), smoke: $('cnt-smoke') },
+      wkind: $('weapon-kind'), wsil: document.querySelector('#wpn-sil use'), swapSil: $('swap-sil'), ring: $('fire-ring'),
     };
+    this.ring = { n: -1, mag: 0, reload: null, segs: [] };
     this.blind = { t0: 0, dur: 0, k: 0 };
     this.fogK = 0;
     this.warnUntil = 0;
@@ -27,8 +48,9 @@ export class Hud {
   setHp(hp, max) {
     this.el.hpNum.textContent = Math.max(0, Math.round(hp));
     const k = Math.max(0, Math.min(1, hp / max));
-    this.el.hpFill.style.height = `${k * 100}%`;
+    this.el.hpFill.style.width = `${k * 100}%`;
     this.el.hpFill.classList.toggle('low', k <= 0.3);
+    this.el.hpNum.classList.toggle('low', k <= 0.3);
     this.el.vignette.classList.toggle('low', k > 0 && k <= 0.3);
   }
 
@@ -44,6 +66,40 @@ export class Hud {
     }
     const kids = pips.children;
     for (let i = 0; i < kids.length; i++) kids[i].classList.toggle('off', i >= n);
+    this.ring.n = n;
+    this.ring.mag = mag;
+    this.drawRing();
+  }
+
+  // Ход перезарядки 0..1 (null — не перезаряжается): кольцо заполняется янтарём
+  setReload(p) {
+    const q = p == null ? null : Math.round(Math.max(0, Math.min(1, p)) * 40) / 40;
+    if (q === this.ring.reload) return;
+    this.ring.reload = q;
+    this.drawRing();
+  }
+
+  drawRing() {
+    const R = this.ring, svg = this.el.ring;
+    if (!svg || !R.mag) return;
+    if (R.segs.length !== R.mag) {
+      svg.innerHTML = '';
+      const bg = document.createElementNS(SVGNS, 'circle');
+      bg.setAttribute('class', 'bg'); bg.setAttribute('r', '45');
+      svg.appendChild(bg);
+      R.segs = ringArcs(R.mag).map((d) => {
+        const p = document.createElementNS(SVGNS, 'path');
+        p.setAttribute('d', d);
+        svg.appendChild(p);
+        return p;
+      });
+    }
+    const rl = R.reload;
+    R.segs.forEach((p, i) => {
+      const on = rl == null ? i < R.n : i < Math.round(rl * R.mag);
+      p.setAttribute('class', `${on ? '' : 'off'}${rl != null && on ? ' rl' : ''}`.trim());
+    });
+    svg.classList.toggle('low', rl == null && R.n <= Math.ceil(R.mag * 0.2));
   }
 
   // Запас гранат; null — без ограничений (тренировка)
@@ -112,7 +168,10 @@ export class Hud {
   }
 
   setWeapon(w, next) {
-    this.el.wname.textContent = `${w.name} · ${w.kind}`;
+    this.el.wname.textContent = w.name;
+    this.el.wkind.textContent = w.kind;
+    this.el.wsil.setAttribute('href', `#${SIL[w.id] || 'w-rifle'}`);
+    this.el.swapSil.setAttribute('href', `#${SIL[next.id] || 'w-rifle'}`);
     this.el.swapName.textContent = next.name;
   }
 
@@ -193,9 +252,11 @@ export class Hud {
 
   feed(killer, victim, weapon, head, meUid, names) {
     const it = document.createElement('div');
-    it.className = 'feed-item';
+    it.className = `feed-item${killer === meUid || victim === meUid ? ' mine' : ''}`;
     const n = (uid) => `<span class="${uid === meUid ? 'me' : ''}">${esc(names(uid))}</span>`;
-    it.innerHTML = `${n(killer)}<span class="w">${esc(weapon)}</span>${n(victim)}${head ? '<span class="hs">в голову</span>' : ''}`;
+    const w = SIL[weapon] ? icon(SIL[weapon], 'w-ico') : weapon === 'Нож' ? icon('i-knife', 'k-ico') : `<span class="muted">${esc(weapon)}</span>`;
+    it.innerHTML = `${n(killer)}${w}${n(victim)}${head ? icon('i-head', 'hs') : ''}`;
+    it.title = `${names(killer)}: ${weapon}${head ? ', в голову' : ''}`;
     this.el.feed.prepend(it);
     while (this.el.feed.children.length > 4) this.el.feed.lastChild.remove();
     setTimeout(() => it.remove(), 6000);
@@ -208,14 +269,14 @@ export class Hud {
 
   deathCountdown(sec) { this.el.deathSec.textContent = Math.max(0, Math.ceil(sec)); }
 
-  // tags: [{x, y, name, hp, max, unknown}]
+  // tags: [{x, y, name, status, hp, max, unknown, dead, smoked}]
   tags(list) {
     while (this.tagEls.length < list.length) {
       const t = document.createElement('div');
       t.className = 'tag';
-      t.innerHTML = '<div class="tag-name"></div><div class="tag-bar"><i></i></div>';
+      t.innerHTML = '<div class="tag-name"></div><div class="tag-bar"><i></i></div><div class="tag-status"></div>';
       this.el.tags.appendChild(t);
-      this.tagEls.push({ el: t, name: t.firstChild, bar: t.lastChild.firstChild, x: 0, y: 0, shown: false });
+      this.tagEls.push({ el: t, name: t.children[0], bar: t.children[1].firstChild, status: t.children[2], x: 0, y: 0, shown: false });
     }
     this.tagEls.forEach((t, i) => {
       const d = list[i];
@@ -228,7 +289,10 @@ export class Hud {
       t.el.style.opacity = 1;
       t.el.classList.toggle('unknown', !!d.unknown);
       t.el.classList.toggle('smoked', !!d.smoked);
+      t.el.classList.toggle('dead', !!d.dead);
       if (t.name.textContent !== d.name) t.name.textContent = d.name;
+      const st = d.status || '';
+      if (t.status.textContent !== st) t.status.textContent = st;
       t.bar.style.width = `${Math.max(0, Math.min(1, d.hp / d.max)) * 100}%`;
       t.bar.parentElement.style.display = d.max ? '' : 'none';
       t.shown = true;
@@ -258,5 +322,6 @@ export class Hud {
     this.fogK = 0;
     this.el.fog.style.opacity = 0;
     this.el.warn.hidden = true;
+    this.setReload(null);
   }
 }

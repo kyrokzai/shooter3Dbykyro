@@ -382,7 +382,9 @@ function renderLobby() {
     $('my-swatches').innerHTML = (S.sig.swatches || []).map((c) => `<i style="background:${c}"></i>`).join('');
   }
   const needScan = players.length >= 3;
-  $('step-scan').style.borderColor = needScan && !S.sig ? 'rgba(255,191,71,.55)' : '';
+  $('step-scan').classList.toggle('need', needScan && !S.sig);
+  $('step-scan').classList.toggle('ok', !!S.sig);
+  $('step-cam').classList.toggle('ok', !!S.prepared);
 
   // настройки
   $('host-settings').hidden = !isHost;
@@ -392,7 +394,7 @@ function renderLobby() {
     $('set-duration').value = String(st.durationMin || 5);
     $('set-kills').value = String(st.killLimit || 10);
   } else {
-    $('guest-settings').textContent = `${st.durationMin || 5} мин · до ${st.killLimit || 10} убийств`;
+    $('guest-settings').textContent = `${st.durationMin || 5} мин, до ${st.killLimit || 10} убийств`;
   }
 
   // старт
@@ -560,7 +562,7 @@ async function enterMatch(msg) {
   showScreen('game');
   requestWakeLock();
   const n = S.players.size;
-  hud.banner('Свободная игра', 'Бой!', `${n} ${plural(n, 'игрок', 'игрока', 'игроков')} · до ${msg.settings.killLimit} убийств`);
+  hud.banner('Свободная игра', 'Бой!', `${n} ${plural(n, 'игрок', 'игрока', 'игроков')}, до ${msg.settings.killLimit} убийств`);
 }
 
 function startTraining() {
@@ -650,7 +652,7 @@ function onKillMsg(msg) {
     setAds(false);
     hud.setHp(0, S.me.max);
     hud.message('');
-    hud.death(true, `Вас выбил ${nameOf(msg.killer)}${msg.zone === 'head' ? ' — в голову' : ''}`);
+    hud.death(true, `От игрока ${nameOf(msg.killer)}${msg.zone === 'head' ? ', выстрел в голову' : ''}`);
     video.classList.add('dead');
     if (view) view.hidden = true;
     sfx.death();
@@ -694,12 +696,13 @@ function showResults(msg) {
   const win = mine && mine.place === 1;
   title.textContent = win ? 'Победа' : mine ? `${mine.place} место` : 'Матч окончен';
   title.classList.toggle('win', !!win);
-  const reason = msg.reason === 'kills' ? `${r[0] ? r[0].name : ''}: лимит ${S.settings.killLimit} ${plural(S.settings.killLimit, 'убийство', 'убийства', 'убийств')}` : 'время вышло';
-  $('res-sub').textContent = `Свободная игра · ${r.length} ${plural(r.length, 'игрок', 'игрока', 'игроков')} · ${reason}`;
-  $('res-list').innerHTML = r.map((p) => `<li class="${p.uid === S.uid ? 'me' : ''}"><span class="r-place">${p.place}</span><div><div class="r-name">${esc(p.name)}</div><div class="r-sub">смертей ${p.deaths} · урон ${p.dmg}</div></div><span class="r-kills">${p.kills}<small>убийств</small></span></li>`).join('');
+  const lim = S.settings.killLimit;
+  const reason = msg.reason === 'kills' ? `Набран лимит: ${lim} ${plural(lim, 'убийство', 'убийства', 'убийств')}` : 'Время матча вышло';
+  $('res-sub').textContent = `${reason}. Игроков в матче: ${r.length}.`;
+  $('res-list').innerHTML = r.map((p) => `<li class="res-row${p.uid === S.uid ? ' me' : ''}"><span class="r-place">${p.place}</span><span class="r-name">${esc(p.name)}${p.uid === S.uid ? ' <span class="muted">(вы)</span>' : ''}</span><span class="r-kills">${p.kills}</span><span class="r-num">${p.deaths}</span><span class="r-num">${p.dmg}</span></li>`).join('');
   const acc = S.stats.shots ? Math.round((S.stats.hits / S.stats.shots) * 100) : 0;
-  $('res-stats').textContent = `Ваши выстрелы: ${S.stats.shots} · попадания: ${S.stats.hits} (${acc}%) · в голову: ${S.stats.heads}`;
-  $('btn-again').textContent = S.isHost ? 'Новый матч — в лобби' : 'В лобби';
+  $('res-stats').innerHTML = `<div><b>${S.stats.hits}/${S.stats.shots}</b><span>Попадания</span></div><div><b>${acc}%</b><span>Точность</span></div><div><b>${S.stats.heads}</b><span>В голову</span></div>`;
+  $('btn-again').textContent = S.isHost ? 'Собрать новый матч' : 'В лобби';
   showScreen('result');
   if (win) sfx.kill();
 }
@@ -806,7 +809,7 @@ function applyHit(tgt, hit, x, y) {
       sfx.kill();
     } else hud.hitmarker(head ? 'head' : '');
     const acc = S.stats.shots ? Math.round((S.stats.hits / S.stats.shots) * 100) : null;
-    hud.setScore(S.training.kills, 0, acc == null ? 'целей поражено' : `целей · точность ${acc}%`, 0);
+    hud.setScore(S.training.kills, 0, acc == null ? 'целей поражено' : `точность ${acc}%`, 0);
   } else {
     const victim = victimOf(tgt.body);
     if (!victim) {
@@ -993,10 +996,10 @@ function onFxMsg(msg) {
   if (msg.kind !== 'flash') return;
   if (msg.target === S.uid && S.me.alive) {
     blindMe(msg.k, (msg.ms || 2000) / 1000);
-    hud.message(`Вас ослепил ${nameOf(msg.from)}`, { warn: true, ms: 1600 });
+    hud.message(`Вспышка от игрока ${nameOf(msg.from)}`, { warn: true, ms: 1600 });
   } else if (msg.from === S.uid) {
     hud.hitmarker('');
-    hud.message(`${nameOf(msg.target)} ослеплён`, { ms: 1300 });
+    hud.message(`Вспышка задела: ${nameOf(msg.target)}`, { ms: 1300 });
   }
 }
 
@@ -1032,12 +1035,12 @@ function updateTags(W, H, now) {
   let ids = [];
   if (S.mode === 'training') {
     const smoked = now < S.training.smokeUntil;
-    ids = bodies.map(() => ({ name: smoked ? 'Манекен · в дыму' : 'Манекен', hp: S.training.hp, max: TRAINING_HP, smoked }));
+    ids = bodies.map(() => ({ name: 'Манекен', status: smoked ? 'в дыму' : '', hp: S.training.hp, max: TRAINING_HP, smoked }));
   } else {
     const opps = [...S.players.values()].filter((p) => p.uid !== S.uid && p.connected !== false);
     const info = (p) => {
       const smoked = now < (p.smokeUntil || 0);
-      return { name: !p.alive ? `${p.name} · выбыл` : smoked ? `${p.name} · в дыму` : p.name, hp: p.hp, max: S.me.max, dead: !p.alive, smoked };
+      return { name: p.name, status: !p.alive ? 'выбыл' : smoked ? 'в дыму' : '', hp: p.hp, max: S.me.max, dead: !p.alive, smoked };
     };
     if (opps.length === 1) {
       ids = bodies.map(() => info(opps[0]));
@@ -1063,8 +1066,9 @@ function updateTags(W, H, now) {
     const p = det.toView(b.tag, W, H, S.zoom);
     const chest = p.y + (b.scale * H * S.zoom) / det.frameH;
     if (clouds.some((c) => Math.hypot(p.x - c.x, chest - c.y) < c.r)) return;
-    const d = ids[i] || { name: '', hp: 0, max: 0 };
-    out.push({ x: Math.min(W - 60, Math.max(60, p.x)), y: Math.max(96, p.y), name: d.name, hp: d.hp, max: d.max, unknown: d.unknown || d.dead, smoked: d.smoked });
+    const d = ids[i];
+    if (!d) return; // некого подписать (соперников нет на связи)
+    out.push({ x: Math.min(W - 60, Math.max(60, p.x)), y: Math.max(132, p.y), name: d.name, status: d.status, hp: d.hp, max: d.max, unknown: d.unknown || d.dead, dead: d.dead, smoked: d.smoked });
   });
   hud.tags(out);
 }
@@ -1112,6 +1116,7 @@ function gameTick(now, dt) {
     S.ammo[S.weaponIdx] = w.mag;
     hud.setAmmo(w.mag, w.mag);
   }
+  hud.setReload(S.reloadUntil ? 1 - (S.reloadUntil - now) / (w.reload * 1000) : null);
 
   if (S.mode === 'online') {
     hud.setTimer(S.endsAt - now);
@@ -1177,10 +1182,11 @@ $('btn-pause').addEventListener('click', () => {
   S.trigger = false;
   const board = $('pause-board');
   if (S.mode === 'online') {
-    board.innerHTML = ranking().map((p) => `<div><span>${esc(p.name)}${p.uid === S.uid ? ' (вы)' : ''}</span><span>${p.kills} / ${p.deaths}</span></div>`).join('');
+    board.innerHTML = '<div class="pb-row pb-head"><span>Игрок</span><span>Убийства</span><span>Смерти</span></div>' +
+      ranking().map((p) => `<div class="pb-row${p.uid === S.uid ? ' me' : ''}"><span>${esc(p.name)}${p.uid === S.uid ? ' (вы)' : ''}</span><span>${p.kills}</span><span>${p.deaths}</span></div>`).join('');
     $('btn-quit').textContent = S.isHost ? 'Выйти (комната закроется для всех)' : 'Выйти из матча';
   } else {
-    board.innerHTML = `<div><span>Целей поражено</span><span>${S.training.kills}</span></div><div><span>Выстрелов / попаданий</span><span>${S.stats.shots} / ${S.stats.hits}</span></div>`;
+    board.innerHTML = `<div class="pb-row"><span>Целей поражено</span><span></span><span>${S.training.kills}</span></div><div class="pb-row"><span>Попадания из выстрелов</span><span></span><span>${S.stats.hits}/${S.stats.shots}</span></div>`;
     $('btn-quit').textContent = 'Выйти из тренировки';
   }
   $('pause').hidden = false;

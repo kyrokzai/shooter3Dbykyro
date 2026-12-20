@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<meta name="theme-color" content="#0b0c10">
+<meta name="theme-color" content="#1c2219">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -12,6 +12,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
 <title>Dark Arena AR</title>
+<link rel="preload" href="vendor/fonts/fira-sans-extra-condensed-cyrillic-800-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/style.css">
 <script src="vendor/peerjs/peerjs.min.js" defer></script>
 <script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js" } }</script>
@@ -21,6 +22,110 @@
 
 <video id="cam" playsinline muted autoplay></video>
 <canvas id="gl"></canvas>
+
+<!-- ============ ИКОНКИ ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <!-- патрон: огонь -->
+    <symbol id="i-fire" viewBox="0 0 48 48">
+      <g transform="rotate(38 24 24)" fill="currentColor">
+        <path d="M19.5 18.5v-4.2C19.5 9.8 22 6 24 3.5c2 2.5 4.5 6.3 4.5 10.8v4.2z"/>
+        <path d="M19 20h10v19H19z"/>
+        <path d="M17.5 40.5h13V44h-13z"/>
+      </g>
+    </symbol>
+    <!-- прицел -->
+    <symbol id="i-aim" viewBox="0 0 48 48">
+      <g fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round">
+        <circle cx="24" cy="24" r="13"/>
+        <path d="M24 4v9M24 35v9M4 24h9M35 24h9"/>
+      </g>
+      <circle cx="24" cy="24" r="2.8" fill="currentColor"/>
+    </symbol>
+    <!-- магазин и стрелка: перезарядка -->
+    <symbol id="i-reload" viewBox="0 0 48 48">
+      <path fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" d="M38.5 19A15.5 15.5 0 1 0 39 30"/>
+      <path fill="currentColor" d="M40.6 25.2 43.3 16.2 33.2 19.6z"/>
+      <path fill="currentColor" d="M20 15.6h8v2.3h-8zM19.6 19.2h8.8l1.8 12.6c.1 1-.6 1.9-1.6 1.9h-8.4c-1 0-1.7-.8-1.6-1.8z"/>
+    </symbol>
+    <!-- нож -->
+    <symbol id="i-knife" viewBox="0 0 48 48">
+      <g transform="rotate(45 24 24)" fill="currentColor">
+        <path d="M20.5 26.5V11.8c0-3.8 2.3-7.3 6.6-9.3l.4 24z"/>
+        <path d="M15.5 27h17v3h-17z"/>
+        <path fill-rule="evenodd" d="M20.8 31h6.4v11.2a2.3 2.3 0 0 1-2.3 2.3h-1.8a2.3 2.3 0 0 1-2.3-2.3zm1.7 3v1.4h3V34zm0 4v1.4h3V38z"/>
+      </g>
+    </symbol>
+    <!-- светошумовая -->
+    <symbol id="i-flash" viewBox="0 0 48 48">
+      <path fill="currentColor" fill-rule="evenodd" d="M17 17.5h14a2 2 0 0 1 2 2V42a2 2 0 0 1-2 2H17a2 2 0 0 1-2-2V19.5a2 2 0 0 1 2-2zm1.5 6v3.4h3.2v-3.4zm7.8 0v3.4h3.2v-3.4zm-7.8 7.5v3.4h3.2V31zm7.8 0v3.4h3.2V31z"/>
+      <path fill="currentColor" d="M18.5 13h11v3.2h-11zM21.5 9h5v3h-5zM27 9.2h5.4l2.2 18.6h-2.4L30.4 12H27z"/>
+      <path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M9 12l3.2 2.6M7 21h4M11.5 4.5l2 3.4"/>
+    </symbol>
+    <!-- дымовая -->
+    <symbol id="i-smoke" viewBox="0 0 48 48">
+      <path fill="currentColor" fill-rule="evenodd" d="M17.5 23h13a2.5 2.5 0 0 1 2.5 2.5v16a2.5 2.5 0 0 1-2.5 2.5h-13a2.5 2.5 0 0 1-2.5-2.5v-16a2.5 2.5 0 0 1 2.5-2.5zM15 30v3.2h18V30z"/>
+      <path fill="currentColor" d="M18.5 19h11v3.2h-11z"/>
+      <circle cx="19" cy="11.5" r="4.6" fill="currentColor" opacity=".85"/>
+      <circle cx="27.5" cy="9" r="6" fill="currentColor" opacity=".7"/>
+      <circle cx="35" cy="14" r="4.2" fill="currentColor" opacity=".55"/>
+    </symbol>
+    <!-- смена оружия -->
+    <symbol id="i-swap" viewBox="0 0 48 48">
+      <path fill="currentColor" d="M8 15.5h23.5V10L41 18l-9.5 8v-5.5H8zM40 32.5H16.5V38L7 30l9.5-8v5.5H40z"/>
+    </symbol>
+    <symbol id="i-pause" viewBox="0 0 48 48">
+      <rect x="13" y="10" width="8" height="28" rx="2" fill="currentColor"/>
+      <rect x="27" y="10" width="8" height="28" rx="2" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-warn" viewBox="0 0 48 48">
+      <path fill="currentColor" fill-rule="evenodd" d="M24 4 45 42H3zm-2.2 13v13h4.4V17zm0 16.5V38h4.4v-4.5z"/>
+    </symbol>
+    <symbol id="i-head" viewBox="0 0 48 48">
+      <circle cx="24" cy="18" r="10" fill="currentColor"/>
+      <path fill="currentColor" d="M8 44c1-9.5 7.6-14.5 16-14.5S39 34.5 40 44z"/>
+    </symbol>
+    <!-- силуэты оружия -->
+    <symbol id="w-rifle" viewBox="0 0 96 32">
+      <g fill="currentColor">
+        <path d="M3 12.5 19 11v10.5L8.5 25 3 23z"/>
+        <rect x="18" y="9" width="35" height="11.5" rx="1.5"/>
+        <rect x="52" y="11" width="21" height="7.5" rx="1"/>
+        <rect x="72" y="13" width="15" height="3.2"/>
+        <rect x="86" y="12" width="7" height="5.2" rx="1"/>
+        <rect x="29" y="4.5" width="15" height="4.5" rx="1.5"/>
+        <path d="M37.5 20.5h8.5l3.6 10H42z"/>
+        <path d="M23.5 20.5h6.5l-2.4 9h-6.4z"/>
+        <rect x="60" y="18.5" width="4.5" height="7" rx="1"/>
+      </g>
+    </symbol>
+    <symbol id="w-sniper" viewBox="0 0 96 32">
+      <g fill="currentColor">
+        <path d="M2 15 21 12.5l1.5 10L6 26.5 2 24.5z"/>
+        <path d="M8 12.6 18 11.4V9h-8z"/>
+        <rect x="20" y="12" width="30" height="9.5" rx="1.5"/>
+        <rect x="25" y="4" width="27" height="5.2" rx="2.6"/>
+        <rect x="51" y="2.5" width="7" height="8" rx="1.5"/>
+        <rect x="30" y="8.5" width="3.4" height="4"/>
+        <rect x="43" y="8.5" width="3.4" height="4"/>
+        <rect x="49" y="14" width="40" height="3"/>
+        <rect x="87" y="12.8" width="7" height="5.4" rx="1"/>
+        <rect x="35" y="21.5" width="7" height="6" rx="1"/>
+        <path d="M24 21.5h5.5l-2.2 8.5h-5.6z"/>
+        <circle cx="47.5" cy="11.5" r="2.4"/>
+      </g>
+    </symbol>
+    <symbol id="w-pistol" viewBox="0 0 96 32">
+      <g fill="currentColor">
+        <rect x="28" y="6" width="42" height="8.5" rx="1.5"/>
+        <rect x="32" y="14" width="33" height="4.5" rx="1"/>
+        <path d="M33 17h11l-3.2 13.5h-11z"/>
+        <path fill="none" stroke="currentColor" stroke-width="2.2" d="M44 18.5c0 4 2.6 6 6 6h3.5"/>
+        <rect x="65" y="4" width="3" height="2.5"/>
+      </g>
+    </symbol>
+  </defs>
+</svg>
 
 <!-- ============ ИГРОВОЙ HUD ============ -->
 <div id="hud" hidden>
@@ -46,10 +151,13 @@
   <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
 
   <div class="hud-tl">
-    <button id="btn-pause" class="round-btn" aria-label="Пауза">
-      <svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
-    </button>
+    <button id="btn-pause" class="round-btn" aria-label="Пауза"><svg><use href="#i-pause"/></svg></button>
     <div id="timer">05:00</div>
+  </div>
+
+  <div id="hp">
+    <span id="hp-num">200</span>
+    <div class="bar"><div id="hp-fill"></div></div>
   </div>
 
   <div id="score">
@@ -59,13 +167,11 @@
 
   <div id="feed"></div>
 
-  <div id="hp">
-    <span id="hp-num">200</span>
-    <div class="bar"><div id="hp-fill"></div></div>
-  </div>
-
   <div id="ammo">
-    <div id="weapon-name">VX-9</div>
+    <div class="wpn">
+      <svg id="wpn-sil" aria-hidden="true"><use href="#w-rifle"/></svg>
+      <div class="wpn-text"><span id="weapon-name">VX-9</span><span id="weapon-kind">Штурмовая</span></div>
+    </div>
     <div class="ammo-count"><span id="ammo-num">30</span><small id="ammo-mag">/30</small></div>
     <div id="ammo-pips"></div>
   </div>
@@ -73,37 +179,38 @@
   <div id="center-msg"></div>
   <div id="banner"></div>
   <div id="nade-warn" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4.5M12 17.2v.3"/></svg>
+    <svg aria-hidden="true"><use href="#i-warn"/></svg>
     <span id="nade-warn-text">Граната рядом</span>
   </div>
 
   <button id="btn-reload" class="ctl ctl-sm" aria-label="Перезарядка">
-    <svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.05-4.95"/><path d="M19 4v4h-4"/></svg>
+    <svg><use href="#i-reload"/></svg>
   </button>
   <button id="btn-aim" class="ctl" aria-label="Прицел">
-    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg>
+    <svg><use href="#i-aim"/></svg>
     <span>Прицел</span>
   </button>
   <button id="btn-swap" class="ctl ctl-sm ctl-wide" aria-label="Сменить оружие">
-    <svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg>
+    <svg class="sil"><use id="swap-sil" href="#w-pistol"/></svg>
     <span id="swap-name">P-17</span>
   </button>
   <button id="btn-knife" class="ctl ctl-sm" aria-label="Нож">
-    <svg viewBox="0 0 24 24"><path d="M5 19l4.5-4.5M8 16.2l-2.2-2.2M9.2 14.6 19.5 4.3c.4 2.9-.6 6.2-3.6 8.6l-4.4 3.9"/></svg>
+    <svg><use href="#i-knife"/></svg>
     <span>Нож</span>
   </button>
   <button id="btn-flash" class="ctl ctl-sm ctl-nade" aria-label="Светошумовая граната">
-    <svg viewBox="0 0 24 24"><rect x="8" y="7" width="8" height="13" rx="2"/><path d="M10 7V5h4v2M14 5l3-1.5"/><path d="M8 11h8"/></svg>
+    <svg><use href="#i-flash"/></svg>
     <span>Флеш</span>
     <b class="cnt" id="cnt-flash">2</b>
   </button>
   <button id="btn-smoke" class="ctl ctl-sm ctl-nade" aria-label="Дымовая граната">
-    <svg viewBox="0 0 24 24"><rect x="8" y="9" width="8" height="11" rx="2"/><path d="M10 9V7h4v2"/><path d="M9 4.5c1-1.2 2.4-1.2 3.4 0s2.4 1.2 3.4 0"/></svg>
+    <svg><use href="#i-smoke"/></svg>
     <span>Дым</span>
     <b class="cnt" id="cnt-smoke">1</b>
   </button>
   <button id="btn-fire" class="ctl ctl-fire" aria-label="Огонь">
-    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="8"/></svg>
+    <svg class="ring" id="fire-ring" viewBox="-50 -50 100 100" aria-hidden="true"></svg>
+    <svg class="ico"><use href="#i-fire"/></svg>
     <span>Огонь</span>
   </button>
 
@@ -111,7 +218,7 @@
     <div class="death-card">
       <div class="death-title">Вы выбыли</div>
       <div id="death-by"></div>
-      <div class="death-timer"><span id="death-sec">6</span><small>до возрождения</small></div>
+      <div class="death-timer"><span id="death-sec">6</span><small>до возвращения в бой</small></div>
     </div>
   </div>
 
@@ -132,9 +239,9 @@
   <div class="menu-wrap">
     <div class="brand">
       <div class="logo">
-        <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="17"/><circle cx="24" cy="24" r="4.5" class="fill"/><path d="M24 2v10M24 36v10M2 24h10M36 24h10"/></svg>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M8 16V8h8M32 8h8v8M40 32v8h-8M16 40H8v-8"/><path d="M24 11v8M24 29v8M11 24h8M29 24h8"/><rect x="21.5" y="21.5" width="5" height="5" class="fill"/></svg>
       </div>
-      <h1>Dark Arena <em>AR</em></h1>
+      <h1>Dark Arena AR</h1>
       <p class="tagline">Лазертаг через камеру телефона. Наводите прицел на друга в реальной комнате и жмите «Огонь».</p>
       <button id="btn-install" class="btn small hint-btn" hidden>
         <svg class="ios-share" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11v9h12v-9"/></svg>
@@ -191,20 +298,22 @@
       </div>
 
       <div class="lobby-side">
-        <div class="card step" id="step-cam">
-          <div class="step-row">
-            <div><div class="card-title">Камера</div><div id="cam-status" class="muted">Не подготовлена</div></div>
-            <button id="btn-prep" class="btn small">Подготовить</button>
+        <div class="card">
+          <div class="card-title">Подготовка</div>
+          <div class="step" id="step-cam">
+            <div class="step-row">
+              <div><div class="step-name">Камера</div><div id="cam-status" class="muted">Не подготовлена</div></div>
+              <button id="btn-prep" class="btn small">Подготовить</button>
+            </div>
+            <div class="progress" hidden><i id="prep-bar"></i></div>
           </div>
-          <div class="progress" hidden><i id="prep-bar"></i></div>
-        </div>
-
-        <div class="card step" id="step-scan">
-          <div class="step-row">
-            <div><div class="card-title">Скан одежды</div><div id="scan-status" class="muted">Нужен, если игроков 3 и больше</div></div>
-            <button id="btn-scan" class="btn small">Сканировать</button>
+          <div class="step" id="step-scan">
+            <div class="step-row">
+              <div><div class="step-name">Скан одежды</div><div id="scan-status" class="muted">Нужен, если игроков 3 и больше</div></div>
+              <button id="btn-scan" class="btn small">Сканировать</button>
+            </div>
+            <div id="my-swatches" class="swatches"></div>
           </div>
-          <div id="my-swatches" class="swatches"></div>
         </div>
 
         <div class="card" id="settings-card">
@@ -248,13 +357,18 @@
 <!-- ============ ИТОГИ ============ -->
 <section id="scr-result" class="screen" hidden>
   <div class="result-wrap">
-    <div id="res-title">Победа</div>
-    <div id="res-sub" class="muted"></div>
-    <ol id="res-list"></ol>
-    <div id="res-stats" class="muted"></div>
-    <div class="result-actions">
-      <button id="btn-again" class="btn primary">В лобби</button>
-      <button id="btn-res-exit" class="btn ghost">В меню</button>
+    <div class="res-side">
+      <div id="res-title">Победа</div>
+      <div id="res-sub" class="muted"></div>
+      <div id="res-stats" class="res-stats"></div>
+      <div class="result-actions">
+        <button id="btn-again" class="btn primary">В лобби</button>
+        <button id="btn-res-exit" class="btn ghost">В меню</button>
+      </div>
+    </div>
+    <div class="res-board">
+      <div class="res-row res-head"><span></span><span>Игрок</span><span>Убийства</span><span>Смерти</span><span>Урон</span></div>
+      <ol id="res-list"></ol>
     </div>
   </div>
 </section>
