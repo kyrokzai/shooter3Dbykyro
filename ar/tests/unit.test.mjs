@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { buildBody, hitZone, pickTarget, torsoSamplePoly } from '../js/body.js';
 import { computeSignature, similarity, identify } from '../js/signature.js';
 import { HostLogic, INFECTED } from '../js/hostlogic.js';
+import { ZombieGame, ZTYPES, ZRULES, wavePlan, waveQueue, hitZones, bearing, betterRun } from '../js/zombies.js';
 import {
   KNIFE, NADES, estimateDistance, viewFovY, nadeStrength, flashDuration, groundPos, throwDistance,
   launchVelocity, flightTime, selfFlash, knifeReach,
@@ -406,4 +407,216 @@ test('заражение: 6 игроков — двое заражённых; о
   assert.equal(['A', 'B', 'C', 'D', 'E', 'F'].filter((u) => team(u) === 'z').length, 2);
   host.join('G', 'G');
   assert.equal(team('G'), 'z');
+});
+
+// ---------- одиночный режим «Против зомби» ----------
+const FWD = { x: 0, z: -1 };            // игрок смотрит вдоль −Z
+const EYE_Y = 1.35;
+// генератор с заданной последовательностью (по кругу)
+const seqRand = (...v) => { let i = 0; return () => v[i++ % v.length]; };
+// прокрутить игру: шаги по 1/30 с
+function run(game, sec, heading = FWD, opts = {}) {
+  for (let i = 0, n = Math.round(sec * 30); i < n; i++) game.update(1 / 30, heading, opts);
+}
+const aimAt = (x, y, z) => {
+  const dx = x, dy = y - EYE_Y, dz = z, l = Math.hypot(dx, dy, dz);
+  return { x: dx / l, y: dy / l, z: dz / l };
+};
+const EYE_O = { x: 0, y: EYE_Y, z: 0 };
+
+test('зомби: состав волн растёт, бегуны с 3-й, громилы с 5-й', () => {
+  const w1 = wavePlan(1), w3 = wavePlan(3), w5 = wavePlan(5), w30 = wavePlan(30);
+  assert.deepEqual([w1.total, w1.runners, w1.brutes, w1.arc], [6, 0, 0, 50]);
+  assert.ok(w3.runners > 0 && w3.brutes === 0 && w3.arc === 180);
+  assert.equal(w5.brutes, 1);
+  assert.equal(w5.walkers + w5.runners + w5.brutes, w5.total);
+  assert.ok(w30.total <= 40 && w30.alive <= 10 && w30.speed <= 1.45 && w30.hp <= 2 && w30.gap >= 0.55, 'рост ограничен');
+  const q = waveQueue(w5, seqRand(0.3, 0.9, 0.1));
+  assert.equal(q.length, w5.total);
+  assert.equal(q.filter((t) => t === 'brute').length, 1);
+  assert.ok(q.indexOf('brute') >= 2, 'громила не первый');
+});
+
+test('зомби: первая волна после паузы, появляются в секторе перед игроком', () => {
+  const g = new ZombieGame(seqRand(0.5, 0.2, 0.8, 0.35, 0.65));
+  assert.equal(g.phase, 'break');
+  run(g, ZRULES.firstBreak - 0.2);
+  assert.equal(g.wave, 0);
+  run(g, 0.4);
+  assert.equal(g.wave, 1);
+  assert.equal(g.drain().find((e) => e.type === 'wave').n, 1);
+  run(g, 3);
+  assert.ok(g.zombies.length >= 1);
+  for (const z of g.zombies) {
+    const a = Math.abs(bearing(FWD, z.x, z.z)) * 180 / Math.PI;
+    assert.ok(a <= 51, `в секторе ±50° (${a.toFixed(0)}°)`);
+  }
+  assert.ok(g.active.length <= g.plan.alive);
+  assert.equal(g.left, 6);
+});
+
+test('зомби: без датчиков движения идут только спереди', () => {
+  const g = new ZombieGame(seqRand(0.01, 0.99, 0.5, 0.2, 0.8));
+  g.startWave(); g.wave = 6; g.plan = wavePlan(6);
+  for (let i = 0; i < 12; i++) {
+    const z = g.spawn('walker', FWD, false);
+    assert.ok(Math.abs(bearing(FWD, z.x, z.z)) * 180 / Math.PI <= ZRULES.noGyroArc + 0.5);
+    const d = Math.hypot(z.x, z.z);
+    assert.ok(d >= ZRULES.spawnMin - 0.01 && d <= ZRULES.spawnMax + 0.01);
+  }
+  const back = new ZombieGame(() => 0.99);
+  back.startWave(); back.wave = 6; back.plan = wavePlan(6);
+  const z = back.spawn('walker', FWD, true);
+  assert.ok(Math.abs(bearing(FWD, z.x, z.z)) > Math.PI / 2, 'с датчиками могут зайти со спины');
+});
+
+test('зомби: поднимается из пола, идёт к игроку, бьёт и отнимает здоровье', () => {
+  const g = new ZombieGame(() => 0.5);
+  g.startWave(); g.queue = [];
+  const z = g.spawn('walker', FWD);
+  assert.equal(z.state, 'rise');
+  assert.ok(z.yOff < -1, 'сначала под полом');
+  const d0 = Math.hypot(z.x, z.z);
+  run(g, ZRULES.riseSec + 0.1);
+  assert.equal(z.state, 'walk');
+  assert.equal(z.yOff, 0);
+  run(g, 2);
+  assert.ok(Math.hypot(z.x, z.z) < d0 - 1, 'приблизился');
+  run(g, d0 / z.speed + 1);
+  assert.ok(Math.abs(Math.hypot(z.x, z.z) - ZRULES.reach) < 0.05, 'остановился на расстоянии удара');
+  assert.ok(g.hp < ZRULES.hp, 'ударил');
+  const hits = g.drain().filter((e) => e.type === 'attack');
+  assert.ok(hits.length >= 1 && hits[0].dmg === ZTYPES.walker.dmg);
+  assert.equal(g.taken, ZRULES.hp - g.hp);
+});
+
+test('зомби: попадание лучом — голова, торс, ноги, промах; ближний заслоняет дальнего', () => {
+  const g = new ZombieGame(() => 0.5);
+  g.startWave(); g.queue = [];
+  const z = g.spawn('walker', FWD);
+  z.x = 0; z.z = -6; z.state = 'walk'; z.yOff = 0; z.dist = 6;
+  const zn = hitZones(z);
+  assert.equal(g.rayHit(EYE_O, aimAt(0, zn.head.y, -6)).zone, 'head');
+  assert.equal(g.rayHit(EYE_O, aimAt(0, (zn.torso.y0 + zn.torso.y1) / 2, -6)).zone, 'body');
+  assert.equal(g.rayHit(EYE_O, aimAt(0, 0.4, -6)).zone, 'limb');
+  assert.equal(g.rayHit(EYE_O, aimAt(0.8, 1.2, -6)), null, 'мимо');
+  assert.equal(g.rayHit(EYE_O, aimAt(0, 3, -6)), null, 'выше головы');
+  assert.equal(g.rayHit(EYE_O, aimAt(0, 1.2, 6)), null, 'зомби сзади, стреляем вперёд');
+  assert.equal(g.rayHit(EYE_O, aimAt(0.33, 1.1, -6)), null, 'рядом с плечом без допуска');
+  assert.ok(g.rayHit(EYE_O, aimAt(0.33, 1.1, -6), 0.015), 'с допуском наведения засчитано');
+  const hit = g.rayHit(EYE_O, aimAt(0, 1.2, -6));
+  assert.ok(Math.abs(hit.t - (6 - ZTYPES.walker.r)) < 0.1, 'расстояние до поверхности');
+  const near = g.spawn('runner', FWD);
+  near.x = 0; near.z = -3; near.state = 'walk'; near.yOff = 0; near.dist = 3;
+  assert.equal(g.rayHit(EYE_O, aimAt(0, 1.1, -6)).z, near);
+  // пока поднимается, видна только верхняя часть
+  z.x = 3; z.z = -6; z.state = 'rise'; z.yOff = -1.0;
+  assert.equal(g.rayHit(EYE_O, aimAt(3, 1.2, -6)), null);
+  assert.equal(g.rayHit(EYE_O, aimAt(3, hitZones(z).head.y, -6)).zone, 'head');
+});
+
+test('зомби: урон, смерть, очки, добивание в голову и ножом', () => {
+  const g = new ZombieGame(() => 0.5);
+  g.startWave(); g.queue = [];
+  const a = g.spawn('walker', FWD), b = g.spawn('runner', FWD), c = g.spawn('walker', FWD);
+  for (const z of [a, b, c]) { z.state = 'walk'; z.yOff = 0; }
+  assert.deepEqual(g.damage(a, 40, 'body'), { killed: false, dmg: 40 });
+  assert.equal(a.hp, 60);
+  const k = g.damage(a, 500, 'head');
+  assert.ok(k.killed && k.dmg === 60 && k.score === 150, 'урон не больше остатка, очки за голову ×1,5');
+  assert.equal(a.state, 'dead');
+  assert.deepEqual(g.damage(a, 50), { killed: false, dmg: 0 }, 'мёртвого не добить дважды');
+  assert.equal(g.damage(b, 110, 'body', 'knife').score, 150);
+  assert.deepEqual([g.kills, g.heads, g.knifeKills, g.score], [2, 1, 1, 300]);
+  assert.deepEqual(g.byType, { walker: 1, runner: 1, brute: 0 });
+  assert.equal(g.rayHit(EYE_O, aimAt(a.x, 1.2, a.z))?.z === a, false, 'по лежащему не попасть');
+  run(g, ZRULES.deadSec + 0.2);
+  assert.ok(!g.zombies.includes(a), 'тело исчезло');
+  assert.equal(g.left, 1);
+});
+
+test('зомби: волна пройдена — бонус, лечение, пауза, следующая волна', () => {
+  const g = new ZombieGame(() => 0.5);
+  g.startWave(); g.queue = [];
+  const z = g.spawn('walker', FWD);
+  z.state = 'walk'; z.yOff = 0;
+  g.hp = 100;
+  g.damage(z, 999, 'body');
+  run(g, 0.1);
+  const clear = g.drain().find((e) => e.type === 'clear');
+  assert.deepEqual([clear.n, clear.bonus, clear.heal], [1, 250, ZRULES.waveHeal]);
+  assert.equal(g.hp, 150);
+  assert.equal(g.score, 100 + 250);
+  assert.equal(g.phase, 'break');
+  g.hp = 190;
+  run(g, ZRULES.breakSec + 0.2);
+  assert.equal(g.wave, 2);
+  assert.equal(g.left, wavePlan(2).total);
+  // лечение не выше максимума
+  g.queue = [];
+  for (const o of g.active) g.damage(o, 9999);
+  run(g, 0.1);
+  assert.equal(g.hp, ZRULES.hp);
+});
+
+test('зомби: вспышка оглушает ближних, дым замедляет', () => {
+  const g = new ZombieGame(() => 0.5);
+  g.startWave(); g.queue = [];
+  const near = g.spawn('walker', FWD), far = g.spawn('walker', FWD);
+  near.x = 0; near.z = -3; far.x = 0; far.z = -10;
+  for (const z of [near, far]) { z.state = 'walk'; z.yOff = 0; z.weave = 0; }
+  const n = g.flash({ x: 0, z: -3.5 }, (d) => nadeStrength('flash', d), flashDuration);
+  assert.equal(n, 1);
+  assert.equal(near.state, 'stun');
+  run(g, 1);
+  assert.ok(Math.abs(near.z + 3) < 0.01, 'оглушённый стоит');
+  assert.ok(far.z > -10 + 0.5, 'дальний идёт');
+  run(g, 5);
+  assert.notEqual(near.state, 'stun', 'оглушение прошло');
+  // дым
+  const s = new ZombieGame(() => 0.5);
+  s.startWave(); s.queue = [];
+  const a = s.spawn('walker', FWD), b = s.spawn('walker', FWD);
+  a.x = -3; a.z = -8; b.x = 3; b.z = -8;
+  for (const z of [a, b]) { z.state = 'walk'; z.yOff = 0; z.weave = 0; z.speed = 1; }
+  run(s, 1, FWD, { clouds: [{ x: -3, z: -8, r: 1.5 }] });
+  const da = Math.hypot(-3, -8) - Math.hypot(a.x, a.z), db = Math.hypot(3, -8) - Math.hypot(b.x, b.z);
+  assert.ok(Math.abs(db - 1) < 0.05 && Math.abs(da - ZRULES.smokeSlow) < 0.05, `в дыму медленнее (${da.toFixed(2)} против ${db.toFixed(2)})`);
+});
+
+test('зомби: нож достаёт только ближнего перед игроком', () => {
+  const g = new ZombieGame(() => 0.5);
+  g.startWave(); g.queue = [];
+  const front = g.spawn('walker', FWD), side = g.spawn('walker', FWD), far = g.spawn('walker', FWD);
+  front.x = 0.3; front.z = -1.6; side.x = 1.4; side.z = 0.2; far.x = 0; far.z = -3.5;
+  assert.equal(g.meleeTarget(FWD, KNIFE.range), front);
+  front.state = 'dead';
+  assert.equal(g.meleeTarget(FWD, KNIFE.range), null, 'сбоку и далеко не достаёт');
+  assert.equal(g.meleeTarget({ x: 1, z: 0 }, KNIFE.range), side, 'повернулся — достал');
+});
+
+test('зомби: здоровье кончилось — игра окончена, удары больше не считаются', () => {
+  const g = new ZombieGame(() => 0.5);
+  g.startWave(); g.queue = [];
+  const z = g.spawn('brute', FWD);
+  z.x = 0; z.z = -1.2; z.state = 'walk'; z.yOff = 0;
+  g.hp = 30;
+  run(g, 3);
+  assert.equal(g.hp, 0);
+  assert.equal(g.phase, 'over');
+  const ev = g.drain();
+  assert.equal(ev.filter((e) => e.type === 'over').length, 1);
+  assert.equal(ev.filter((e) => e.type === 'attack').length, 1);
+  run(g, 5);
+  assert.equal(g.drain().length, 0);
+  assert.deepEqual(g.damage(z, 50), { killed: false, dmg: 0 });
+  assert.ok(betterRun({ score: 500 }, null) && betterRun({ score: 500 }, { score: 400 }) && !betterRun({ score: 300 }, { score: 400 }));
+});
+
+test('зомби: направление на зомби относительно взгляда', () => {
+  assert.ok(Math.abs(bearing(FWD, 0, -5)) < 1e-9, 'прямо');
+  assert.ok(Math.abs(bearing(FWD, 5, 0) - Math.PI / 2) < 1e-9, 'справа');
+  assert.ok(Math.abs(bearing(FWD, -5, 0) + Math.PI / 2) < 1e-9, 'слева');
+  assert.ok(Math.abs(Math.abs(bearing(FWD, 0, 5)) - Math.PI) < 1e-9, 'сзади');
+  assert.ok(Math.abs(bearing({ x: 1, z: 0 }, 0, 5) - Math.PI / 2) < 1e-9, 'смотрим на +X, +Z справа');
 });

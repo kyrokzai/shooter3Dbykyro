@@ -61,9 +61,10 @@ export class World {
     this.clouds = [];
     this.bursts = [];
     this.events = [];
+    this.keepAlive = false;   // в сцене есть чужие объекты (зомби) — рисовать всегда
   }
 
-  get active() { return this.nades.length > 0 || this.clouds.length > 0 || this.bursts.length > 0; }
+  get active() { return this.keepAlive || this.nades.length > 0 || this.clouds.length > 0 || this.bursts.length > 0; }
 
   setView(quat, fovY, aspect) {
     this.camera.quaternion.copy(quat);

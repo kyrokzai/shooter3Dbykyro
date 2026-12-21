@@ -12,6 +12,8 @@ import * as THREE from 'three';
 import { Motion } from './motion.js';
 import { EYE } from './world.js';
 import { INFECTED } from './hostlogic.js';
+import { ZombieGame, ZTYPES, bearing, betterRun } from './zombies.js';
+import { ZombieView } from './zombiemodel.js';
 import {
   KNIFE, NADES, estimateDistance, viewFovY, viewFocal, nadeStrength, flashDuration, groundPos,
   throwDistance, launchVelocity, flightTime, selfFlash, SMOKE_SELF_R,
@@ -32,6 +34,8 @@ const MODE_HINT = {
 };
 const TEAM_NAME = { a: 'Альфа', b: 'Браво', h: 'Выжившие', z: 'Заражённые' };
 const DIR_MS = 1600;     // сколько держится дуга «откуда стреляют»
+const ZPAD = { rifle: 0.012, sniper: 0.004, pistol: 0.012 };   // против зомби: допуск наведения, рад
+const EYE_O = { x: 0, y: EYE, z: 0 };                          // глаза игрока в координатах логики зомби (пол на y = 0)
 const SEEN_MS = 20000;   // направление на игрока, которого видели в кадре не раньше этого, считаем известным
 
 const video = $('cam');
@@ -66,7 +70,8 @@ const S = {
   screen: 'menu',
   uid: getUid(),
   name: localStorage.getItem('da_name') || '',
-  mode: null,            // 'online' | 'training'
+  mode: null,            // 'online' | 'training' | 'zombies'
+  zb: null,              // одиночный режим против зомби: игра, модели, служебное
   net: null,
   isHost: false,
   code: null,
@@ -135,6 +140,7 @@ function showScreen(name) {
   $('gl').classList.toggle('on', game);
   if (!game) { video.style.transform = ''; video.classList.remove('dead'); }
   $('scr-lobby').classList.toggle('see-through', S.prepared && cam.ready);
+  if (name === 'menu') renderBest();
   checkOrientation();
 }
 
@@ -313,6 +319,13 @@ $('btn-training').addEventListener('click', async () => {
   loading(false);
   if (!ok) return;
   startTraining();
+});
+
+$('btn-zombies').addEventListener('click', () => {
+  askMotion();
+  sfx.unlock();
+  tryFullscreen();
+  launchZombies();
 });
 
 // ================= Сеть =================
@@ -814,6 +827,7 @@ function onTeamMsg(msg) {
 function clearWorld() {
   S.myNades.clear();
   S.smokeUntil = 0;
+  stopZombies();
   if (view) { view.world.clear(); view.action = null; }
 }
 
@@ -849,6 +863,7 @@ function showResults(msg) {
     const reason = msg.reason === 'kills' ? `Набран лимит: ${lim} ${plural(lim, 'убийство', 'убийства', 'убийств')}` : 'Время матча вышло';
     sub = `${reason}. Игроков в матче: ${r.length}.`;
   }
+  document.querySelector('.result-wrap').classList.remove('solo');
   title.textContent = text;
   title.classList.toggle('win', !!win);
   $('res-sub').textContent = sub;
@@ -870,10 +885,14 @@ function showResults(msg) {
 }
 
 $('btn-again').addEventListener('click', () => {
+  if (S.lastResult && S.lastResult.solo) { askMotion(); sfx.unlock(); launchZombies(); return; }
   if (S.isHost) S.net && S.net.send({ t: 'toLobby' });
   enterLobby();
 });
-$('btn-res-exit').addEventListener('click', () => leaveRoom());
+$('btn-res-exit').addEventListener('click', () => {
+  if (S.lastResult && S.lastResult.solo) { showScreen('menu'); return; }
+  leaveRoom();
+});
 
 // ================= Стрельба =================
 function setAds(on) {
@@ -932,10 +951,13 @@ function tryFire(now) {
   const spread = (HIP_SPREAD[w.id] || 0.01) * (1 - ads);
   const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * spread;
   const nx = 0.5 + (Math.cos(a) * r * H) / W, ny = 0.5 + Math.sin(a) * r;
-  const tgt = det.targetAt(nx, ny, w.id === 'sniper' ? 0.006 : 0.014);
   const sx = nx * W, sy = ny * H;
-  if (tgt) applyHit(tgt, { dmg: rollDamage(w, tgt.zone), zone: tgt.zone, weapon: w.name }, sx, sy);
-  else hud.puff(sx, sy);
+  if (S.mode === 'zombies') zombieShot(w, nx, ny, sx, sy);
+  else {
+    const tgt = det.targetAt(nx, ny, w.id === 'sniper' ? 0.006 : 0.014);
+    if (tgt) applyHit(tgt, { dmg: rollDamage(w, tgt.zone), zone: tgt.zone, weapon: w.name }, sx, sy);
+    else hud.puff(sx, sy);
+  }
 
   const left = S.ammo[S.weaponIdx];
   if (left === 0) setTimeout(() => startReload(), w.id === 'sniper' ? 500 : 200);
@@ -1017,6 +1039,7 @@ function knife() {
 function knifeStrike() {
   if (!S.me.alive) return;
   const W = window.innerWidth, H = window.innerHeight;
+  if (S.mode === 'zombies') { zombieKnife(W, H); return; }
   const tgt = det.targetAt(0.5, 0.5, 0.12, 500);
   if (!tgt) return;
   const d = distOf(tgt.body);
@@ -1057,7 +1080,13 @@ function releaseNade(kind, camPos) {
   const start = camPos.clone().applyQuaternion(world.camera.quaternion);
   const h = world.heading();
   const tgt = det.targetAt(0.5, 0.5, 0.03, 500);
-  const dist = throwDistance(h.pitch, tgt ? distOf(tgt.body) : null, EYE);
+  let tgtDist = tgt ? distOf(tgt.body) : null;
+  if (S.mode === 'zombies' && S.zb) {
+    // к ногам ближайшего зомби в той стороне, куда смотрит игрок
+    const zt = S.zb.game.meleeTarget(h, Infinity, 14);
+    if (zt) tgtDist = zt.dist;
+  }
+  const dist = throwDistance(h.pitch, tgtDist, EYE);
   const land = new THREE.Vector3(h.x * dist, -EYE + 0.03, h.z * dist);
   const v = launchVelocity(start, land, flightTime(dist));
   const id = `${S.uid.slice(0, 6)}${Date.now().toString(36).slice(-4)}${++S.nadeSeq}`;
@@ -1103,7 +1132,11 @@ function onNadeDet(e) {
     sfx.flashbang(1 - own / 14);
     const kSelf = S.me.alive ? selfFlash(own, onScreen) : 0;
     if (kSelf > 0.05) blindMe(kSelf);
-    if (S.mode === 'training') {
+    if (S.mode === 'zombies') {
+      const stunned = S.zb ? S.zb.game.flash({ x: pos.x, z: pos.z }, (d) => nadeStrength('flash', d), flashDuration) : 0;
+      if (stunned) { hud.hitmarker(''); hud.message(`Оглушено зомби: ${stunned}`, { ms: 1500 }); }
+      else hud.message('Вспышка никого не задела', { ms: 1200 });
+    } else if (S.mode === 'training') {
       const k = list.length ? list[0].k : 0;
       if (k > 0) { hud.hitmarker(''); hud.message(`Манекен ослеплён на ${flashDuration(k).toFixed(1)} с`, { ms: 1600 }); }
       else hud.message('Вспышка никого не задела', { ms: 1200 });
@@ -1272,6 +1305,276 @@ function inSmokeCircle(x, y, W, H) {
   return view ? view.world.smokeCircles(W, H).some((c) => Math.hypot(x - c.x, y - c.y) < c.r) : false;
 }
 
+// ================= Одиночный режим «Против зомби» =================
+const fmt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
+const points = (n) => `${fmt(n)} ${plural(n, 'очко', 'очка', 'очков')}`;
+function loadBest() {
+  try {
+    const b = JSON.parse(localStorage.getItem('da_zbest') || 'null');
+    return b && Number.isFinite(b.score) && Number.isFinite(b.wave) ? b : null;
+  } catch { return null; }
+}
+function renderBest() {
+  const b = loadBest();
+  $('zbest').hidden = !b;
+  if (b) $('zbest').textContent = `Рекорд: волна ${b.wave}, ${points(b.score)}`;
+}
+
+// Камера и 3D-сцена. Распознавание людей здесь не нужно: зомби нарисованные, 20 МБ модели не грузим
+async function prepareSolo() {
+  try {
+    await cam.open('environment');
+  } catch (e) {
+    toast(cameraErrorText(e.code), true, 7000);
+    return false;
+  }
+  video.classList.add('on');
+  try { ensureView(); } catch (e) {
+    console.error(e);
+    toast('Браузер не поддерживает WebGL, без него зомби не нарисовать.', true, 7000);
+    return false;
+  }
+  return true;
+}
+
+async function launchZombies() {
+  loading('Включаю камеру…');
+  const ok = await prepareSolo();
+  loading(false);
+  if (ok) startZombies();
+}
+
+function startZombies() {
+  stopZombies();
+  S.mode = 'zombies';
+  S.players.clear();
+  const game = new ZombieGame();
+  S.zb = {
+    game, zview: new ZombieView(view.world, -EYE), hitDirs: new Map(), warned: new Set(),
+    paused: false, overAt: 0, groanAt: 0, startedAt: performance.now(), gyroNote: false, best: loadBest(), scoreKey: '',
+  };
+  S.zb.zview.prewarm(view.renderer, view.world.camera);
+  view.world.keepAlive = true;
+  S.me = { hp: game.hp, max: game.max, alive: true, protectedUntil: 0, respawnAt: 0, team: null };
+  resetLoadout();
+  hud.reset();
+  hud.setSolo(true);
+  hud.setHp(S.me.hp, S.me.max);
+  hud.setTimerText('Волна 1');
+  S.inGame = true;
+  $('pause').hidden = true;
+  showScreen('game');
+  requestWakeLock();
+  hud.banner('Против зомби', 'Приготовьтесь', 'Зомби идут к вам. Поворачивайтесь вместе с телефоном');
+}
+
+function stopZombies() {
+  if (!S.zb) return;
+  S.zb.zview.clear();
+  if (view) view.world.keepAlive = false;
+  hud.setSolo(false);
+  hud.damageDirs([]);
+  S.zb = null;
+}
+
+// Направление взгляда через точку экрана (0..1) в мировых координатах
+const aimV = new THREE.Vector3();
+function aimDir(nx, ny) {
+  aimV.set(nx * 2 - 1, 1 - ny * 2, 0.5).unproject(view.world.camera).normalize();
+  return { x: aimV.x, y: aimV.y, z: aimV.z };
+}
+
+const zPitch = (z) => (z.type === 'brute' ? 0.7 : z.type === 'runner' ? 1.35 : 1);
+const zPan = (h, z) => Math.sin(bearing(h, z.x, z.z));
+
+function zombieShot(w, nx, ny, sx, sy) {
+  if (!S.zb) return;
+  const hit = S.zb.game.rayHit(EYE_O, aimDir(nx, ny), ZPAD[w.id] || 0.01);
+  if (!hit) { hud.puff(sx, sy); return; }
+  zombieHit(hit.z, rollDamage(w, hit.zone), hit.zone, 'gun', hit.point, sx, sy);
+}
+
+function zombieKnife(W, H) {
+  if (!S.zb) return;
+  const z = S.zb.game.meleeTarget(view.world.heading(), KNIFE.range);
+  if (!z) return;
+  zombieHit(z, KNIFE.dmg, 'body', 'knife', { x: z.x * 0.88, y: ZTYPES[z.type].h * 0.7, z: z.z * 0.88 }, W / 2, H / 2);
+}
+
+function zombieHit(z, dmg, zone, how, point, sx, sy) {
+  const zb = S.zb;
+  const head = zone === 'head';
+  const res = zb.game.damage(z, dmg, zone, how);
+  if (!res.dmg) return;
+  if (how === 'gun') { S.stats.hits++; if (head) S.stats.heads++; }
+  if (point) zb.zview.splat(point.x, point.y - EYE, point.z, head);
+  hud.hitmarker(res.killed ? 'kill' : head ? 'head' : '');
+  hud.damageNumber(sx, sy, res.dmg, zone, how === 'knife' ? 'нож' : head ? 'в голову' : '');
+  if (how === 'knife') sfx.knifeHit(); else if (head) sfx.headshot(); else sfx.hit();
+  vibrate(how === 'knife' ? 40 : 18);
+}
+
+function onZombieEvent(e, h, now) {
+  const zb = S.zb, game = zb.game;
+  if (e.type === 'wave') {
+    hud.setTimerText(`Волна ${e.n}`);
+    const n = e.plan.total;
+    const sub = e.n === 1 ? 'Первые идут спереди, дальше пойдут со всех сторон'
+      : e.n === 3 ? 'Появились бегуны: быстрые, но слабые'
+        : e.n === 5 ? 'Идёт громила: стреляйте в голову'
+          : e.n === 2 ? `${n} зомби, теперь и с боков`
+            : `${n} зомби со всех сторон`;
+    hud.banner('Против зомби', `Волна ${e.n}`, sub);
+    sfx.waveStart();
+    buzz(30);
+  } else if (e.type === 'spawn') {
+    sfx.rise(zPan(h, e.z));
+  } else if (e.type === 'windup') {
+    sfx.snarl(zPan(h, e.z), zPitch(e.z));
+  } else if (e.type === 'attack') {
+    S.me.hp = game.hp;
+    hud.setHp(S.me.hp, S.me.max);
+    const k = Math.min(1, e.dmg / 45);
+    hud.hurt(k);
+    view.flinch(k);
+    sfx.hurt();
+    buzz(e.dmg >= 40 ? [50, 30, 50] : 35);
+    zb.hitDirs.set(e.z.id, { x: e.z.x, z: e.z.z, t: now });
+  } else if (e.type === 'death') {
+    sfx.zombieDown(zPan(h, e.z), zPitch(e.z));
+    if (e.z.type === 'brute') hud.banner('Громила повержен', `+${fmt(e.score)}`, e.head ? 'В голову' : '');
+  } else if (e.type === 'clear') {
+    S.me.hp = game.hp;
+    hud.setHp(S.me.hp, S.me.max);
+    S.nades = freshNades();
+    hud.setNades(S.nades);
+    hud.banner(`Волна ${e.n} пройдена`, `+${fmt(e.bonus)}`, e.heal > 0 ? `Здоровье +${e.heal}, гранаты пополнены` : 'Гранаты пополнены');
+    sfx.waveClear();
+    buzz([30, 40, 30]);
+  } else if (e.type === 'over') {
+    S.me.alive = false;
+    S.me.hp = 0;
+    S.trigger = false;
+    setAds(false);
+    hud.setHp(0, S.me.max);
+    hud.message('');
+    video.classList.add('dead');
+    view.hidden = true;
+    sfx.death();
+    buzz([140, 60, 140, 60, 140]);
+    hud.banner('Против зомби', 'Вы погибли', `Волна ${e.wave}`);
+    zb.overAt = now + 2600;
+  }
+}
+
+// Хрипы с той стороны, где зомби, и предупреждение о тех, кто подошёл вне кадра
+function zombieAmbient(now, h, fovHalf) {
+  const zb = S.zb;
+  const live = zb.game.active.filter((z) => z.state !== 'rise');
+  for (const z of live) {
+    if (z.dist > 3.2 || zb.warned.has(z.id)) continue;
+    const a = bearing(h, z.x, z.z);
+    if (Math.abs(a) < fovHalf + 0.15) continue;
+    zb.warned.add(z.id);
+    if (!S.me.alive) continue;
+    hud.message(Math.abs(a) > 2.2 ? 'Зомби сзади' : a > 0 ? 'Зомби справа' : 'Зомби слева', { warn: true, ms: 1100 });
+    sfx.groan(Math.sin(a), 1, zPitch(z));
+    buzz(20);
+  }
+  if (now < zb.groanAt || !live.length) return;
+  zb.groanAt = now + 1500 + Math.random() * 2600;
+  // чаще слышно ближних
+  const near = live.slice().sort((a, b) => a.dist - b.dist).slice(0, 3);
+  const z = near[Math.floor(Math.random() * near.length)];
+  sfx.groan(zPan(h, z), 1 - z.dist / 13, zPitch(z));
+}
+
+function zombieTick(now, dt, W, H, blind) {
+  const zb = S.zb, game = zb.game;
+  const h = view.world.heading();
+  const cam3 = view.world.camera;
+  const fovHalf = Math.atan(Math.tan((cam3.fov * Math.PI) / 360) * cam3.aspect);
+  if (!zb.paused) {
+    const clouds = view.world.clouds.filter((c) => (c.coverage || 0) > 0.25).map((c) => ({ x: c.center.x, z: c.center.z, r: c.R }));
+    game.update(dt, h, { gyro: motion.hasOrientation, clouds });
+    for (const e of game.drain()) onZombieEvent(e, h, now);
+    zb.zview.sync(game, dt);
+    zombieAmbient(now, h, fovHalf);
+    if (!zb.gyroNote && now - zb.startedAt > 3200) {
+      zb.gyroNote = true;
+      if (!motion.hasOrientation) hud.message('Датчики движения недоступны: зомби идут только спереди', { warn: true, ms: 3600 });
+    }
+  }
+
+  S.onTarget = !blind && S.me.alive && !!game.rayHit(EYE_O, aimDir(0.5, 0.5), 0.006);
+
+  // полоски здоровья: над громилами всегда, над остальными — пока по ним стреляют
+  const tags = [];
+  if (!blind) {
+    for (const z of game.zombies) {
+      if (z.state === 'dead' || z.state === 'rise' || (z.type !== 'brute' && z.hitT > 1.2)) continue;
+      const p = view.world.project(zb.zview.headPoint(z), W, H);
+      if (!p.visible) continue;
+      tags.push({ x: Math.min(W - 60, Math.max(60, p.x)), y: Math.max(132, p.y), name: ZTYPES[z.type].name, status: z.state === 'stun' ? 'оглушён' : '', hp: z.hp, max: z.max, zombie: true, d: z.dist });
+    }
+    tags.sort((a, b) => a.d - b.d);
+  }
+  hud.tags(tags.slice(0, 4));
+
+  hud.radar(game.active.map((z) => ({ a: bearing(h, z.x, z.z), d: z.dist, type: z.type, state: z.state, near: z.dist < 2.2 })), fovHalf);
+
+  // откуда ударили
+  const dirs = [];
+  for (const [id, s] of zb.hitDirs) {
+    const age = now - s.t;
+    if (age > DIR_MS) { zb.hitDirs.delete(id); continue; }
+    dirs.push({ id: `z${id}`, angle: bearing(h, s.x, s.z), a: age < 250 ? 1 : 1 - (age - 250) / (DIR_MS - 250) });
+  }
+  if (dirs.length || hud.dirEls.size) hud.damageDirs(dirs);
+
+  const sub = game.phase === 'over' ? `убито зомби: ${game.kills}`
+    : game.phase === 'break' ? `${game.wave ? 'следующая волна' : 'первая волна'} через ${Math.max(1, Math.ceil(game.breakLeft))} с`
+      : `осталось зомби: ${game.left}`;
+  const key = `${game.score}|${sub}`;
+  if (key !== zb.scoreKey) { zb.scoreKey = key; hud.setScore(fmt(game.score), 0, sub, 0); }
+
+  if (zb.overAt && now >= zb.overAt) showZombieResults();
+}
+
+function showZombieResults() {
+  const zb = S.zb, g = zb.game;
+  const run = { wave: g.wave, kills: g.kills, score: g.score };
+  const prev = zb.best;
+  const record = g.score > 0 && betterRun(run, prev);
+  if (record) { try { localStorage.setItem('da_zbest', JSON.stringify(run)); } catch {} }
+  const acc = S.stats.shots ? Math.round((S.stats.hits / S.stats.shots) * 100) : 0;
+  const rows = [
+    ['Очки', fmt(g.score)],
+    ['Пройдено волн', Math.max(0, g.wave - 1)],
+    ...Object.keys(ZTYPES).filter((t) => g.byType[t] || t === 'walker').map((t) => [ZTYPES[t].many, g.byType[t]]),
+    ['Убито ножом', g.knifeKills],
+    ['Получено урона', g.taken],
+  ];
+  S.inGame = false;
+  S.trigger = false;
+  clearWorld();
+  S.mode = null;
+  S.lastResult = { solo: true, ...run, record };
+  document.querySelector('.result-wrap').classList.add('solo');
+  const title = $('res-title');
+  title.textContent = `Волна ${g.wave}`;
+  title.classList.toggle('win', record);
+  $('res-sub').textContent = `Вы погибли на волне ${g.wave}. ` + (record
+    ? (prev ? `Новый рекорд: ${points(g.score)}. Прошлый был ${fmt(prev.score)}.` : `Первый рекорд записан: ${points(g.score)}.`)
+    : prev ? `Набрано ${points(g.score)}, до рекорда не хватило ${fmt(prev.score - g.score + 1)}.` : 'Очков пока нет: убейте хотя бы одного зомби.');
+  const cell = (v, label) => `<div><b>${v}</b><span>${label}</span></div>`;
+  $('res-stats').innerHTML = cell(g.kills, 'Убито зомби') + cell(`${acc}%`, 'Точность') + cell(g.heads, 'В голову');
+  $('res-list').innerHTML = rows.map(([k, v]) => `<li class="res-row"><span>${k}</span><span>${v}</span></li>`).join('');
+  $('btn-again').textContent = 'Ещё раз';
+  showScreen('result');
+  if (record) sfx.kill();
+}
+
 // ================= Игровой цикл =================
 let last = performance.now();
 let lastW = 0, lastH = 0;
@@ -1294,7 +1597,9 @@ function gameTick(now, dt) {
   hud.update(dt, now);
   const blind = hud.blindness(now) > 0.45 || hud.fogK > 0.55;
 
-  if (det.step(video, W, H, zoom, now)) {
+  if (S.mode === 'zombies') {
+    if (S.zb && view) zombieTick(now, dt, W, H, blind);
+  } else if (det.step(video, W, H, zoom, now)) {
     if (blind) hud.tags([]); else updateTags(W, H, now);
     S.onTarget = !blind && !!det.targetAtCenter(0.006) && !inSmokeCircle(W / 2, H / 2, W, H);
   } else if (!det.fresh(600)) {
@@ -1383,17 +1688,22 @@ $('btn-pause').addEventListener('click', () => {
     board.innerHTML = `<div class="pb-row pb-head"><span>${esc(modeLine(S.settings))}</span><span>Убийства</span><span>Смерти</span></div>` +
       ranking().map((p) => `<div class="pb-row${p.uid === S.uid ? ' me' : ''}"><span>${dot(p)}${esc(p.name)}${p.uid === S.uid ? ' (вы)' : ''}</span><span>${p.kills}</span><span>${p.deaths}</span></div>`).join('');
     $('btn-quit').textContent = S.isHost ? 'Выйти (комната закроется для всех)' : 'Выйти из матча';
+  } else if (S.mode === 'zombies' && S.zb) {
+    const g = S.zb.game;
+    S.zb.paused = true;   // одиночная игра на паузе действительно стоит
+    board.innerHTML = `<div class="pb-row"><span>Волна</span><span></span><span>${g.wave || 1}</span></div><div class="pb-row"><span>Убито зомби</span><span></span><span>${g.kills}</span></div><div class="pb-row"><span>Очки</span><span></span><span>${fmt(g.score)}</span></div>`;
+    $('btn-quit').textContent = 'Выйти в меню';
   } else {
     board.innerHTML = `<div class="pb-row"><span>Целей поражено</span><span></span><span>${S.training.kills}</span></div><div class="pb-row"><span>Попадания из выстрелов</span><span></span><span>${S.stats.hits}/${S.stats.shots}</span></div>`;
     $('btn-quit').textContent = 'Выйти из тренировки';
   }
   $('pause').hidden = false;
 });
-$('btn-resume').addEventListener('click', () => { $('pause').hidden = true; });
+$('btn-resume').addEventListener('click', () => { $('pause').hidden = true; if (S.zb) S.zb.paused = false; });
 $('btn-quit').addEventListener('click', () => {
   $('pause').hidden = true;
   clearWorld();
-  if (S.mode === 'training') { S.inGame = false; S.mode = null; showScreen('menu'); return; }
+  if (S.mode === 'training' || S.mode === 'zombies') { S.inGame = false; S.mode = null; showScreen('menu'); return; }
   leaveRoom();
 });
 
@@ -1418,7 +1728,7 @@ window.addEventListener('beforeunload', () => { try { S.net && S.net.close(); } 
 
 // отладочный доступ (используется в автотестах)
 window.__da = {
-  S, det, hud, get view() { return view; }, cam, motion, tryFire, swapWeapon, setAds, startReload, prepare, knife, throwNade, onNetMessage,
+  S, det, hud, get view() { return view; }, cam, motion, tryFire, swapWeapon, setAds, startReload, prepare, knife, throwNade, onNetMessage, launchZombies, aimDir,
   // автотесты: остановить цикл и прокрутить игру на sec секунд фиксированными шагами
   step(sec, dt = 1 / 30) { manual = true; for (let i = 0, n = Math.round(sec / dt); i < n; i++) gameTick(performance.now(), dt); },
   resume() { manual = false; last = performance.now(); },
@@ -1437,3 +1747,4 @@ $('btn-install').addEventListener('click', () => { $('install-sheet').hidden = f
 $('btn-install-close').addEventListener('click', () => { $('install-sheet').hidden = true; });
 
 if (roomParam) setTimeout(() => $('in-name').value ? $('btn-join').focus() : $('in-name').focus(), 50);
+renderBest();

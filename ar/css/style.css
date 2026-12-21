@@ -131,6 +131,15 @@ input:focus { border-color: var(--amber); }
 .join-row input { text-transform: uppercase; letter-spacing: .32em; text-align: center; font: 800 26px var(--cond); padding-left: calc(14px + .32em); }
 .join-row input::placeholder { font-size: 19px; letter-spacing: .2em; font-weight: 700; }
 .join-row .btn { width: 116px; flex: none; }
+/* одиночные режимы под карточкой комнаты */
+.solo { display: grid; }
+.solo .or { grid-column: 1 / -1; }
+.solo .or { margin: 0 0 10px; }
+.solo .btn + .btn { margin-top: 6px; }
+/* рекорд — второй строкой прямо в кнопке режима */
+#btn-zombies { flex-direction: column; gap: 3px; padding: 0 8px; }
+#zbest { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 13px/1.1 var(--cond); color: var(--muted); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+@media (orientation: landscape) and (max-height: 560px) { .solo .btn + .btn { margin-top: 0; } }
 .howto { color: var(--muted); font-size: 14px; line-height: 1.5; padding: 0 2px; }
 .howto summary { color: var(--text); font: 700 17px var(--cond); cursor: pointer; padding: 8px 0; }
 .howto ol { padding-left: 20px; margin: 6px 0; }
@@ -224,6 +233,11 @@ select {
 .res-row > :nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; }
 .res-head { font-size: 12px; color: var(--muted); padding-top: 6px; padding-bottom: 6px; }
 #res-list { list-style: none; margin: 0; padding: 0; }
+/* итоги одиночной игры: список «что — сколько» вместо таблицы игроков */
+.result-wrap.solo .res-head { display: none; }
+.result-wrap.solo .res-row { grid-template-columns: 1fr auto; }
+.result-wrap.solo .res-row > :nth-child(2) { text-align: right; font: 800 22px var(--cond); font-variant-numeric: tabular-nums; }
+.result-wrap.solo #res-list li:first-child { border-top: 0; }
 #res-list li { min-height: 46px; border-top: 1px solid var(--line); font-size: 15px; }
 #res-list li.me { background: rgba(242, 167, 27, .1); box-shadow: inset 3px 0 0 var(--amber); }
 .r-place { font: 800 22px var(--cond); color: var(--muted); }
@@ -354,6 +368,10 @@ select {
 .feed-item .k-ico { width: 15px; height: 15px; }
 .feed-item .hs { width: 13px; height: 13px; color: var(--amber); }
 @keyframes feedin { from { opacity: 0; transform: translateX(-16px); } }
+
+/* радар в режиме против зомби: на месте ленты убийств */
+#radar { position: absolute; left: calc(16px + var(--sal)); top: calc(96px + var(--sat)); width: 92px; height: 92px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .6)); }
+#hud.zombies #feed { display: none; }
 
 /* счёт */
 #score { position: absolute; top: calc(6px + var(--sat)); left: 50%; transform: translateX(-50%); text-align: center; }
@@ -523,7 +541,9 @@ select {
   .menu-wrap { max-width: 860px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; align-items: center; }
   .brand { grid-column: 1; grid-row: 1; padding: 0; align-self: end; }
   .menu-wrap > .card { grid-column: 2; grid-row: 1; }
-  #btn-training { grid-column: 2; grid-row: 2; align-self: start; }
+  .solo { grid-column: 2; grid-row: 2; align-self: start; grid-template-columns: 1.5fr 1fr; column-gap: 10px; }
+  .solo #btn-training { padding: 0 6px; }
+  .solo .or { margin: 4px 0 8px; }
   .howto { grid-column: 1; grid-row: 2; align-self: start; }
 }
 

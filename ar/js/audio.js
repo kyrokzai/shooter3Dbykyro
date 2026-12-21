@@ -37,7 +37,7 @@ export class Sfx {
 
   get ok() { return this.enabled && this.ctx && this.ctx.state === 'running'; }
 
-  noiseBurst({ t = 0, dur = 0.2, gain = 0.5, type = 'lowpass', freq = 2000, freqEnd = null, q = 0.7, attack = 0.002 }) {
+  noiseBurst({ t = 0, dur = 0.2, gain = 0.5, type = 'lowpass', freq = 2000, freqEnd = null, q = 0.7, attack = 0.002, out = null }) {
     const c = this.ctx, now = c.currentTime + t;
     const src = c.createBufferSource();
     src.buffer = this.noise;
@@ -51,7 +51,7 @@ export class Sfx {
     g.gain.setValueAtTime(0.0001, now);
     g.gain.exponentialRampToValueAtTime(gain, now + attack);
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    src.connect(f).connect(g).connect(this.master);
+    src.connect(f).connect(g).connect(out || this.master);
     src.start(now, Math.random() * 0.5);
     src.stop(now + dur + 0.05);
   }
@@ -197,6 +197,65 @@ export class Sfx {
     if (!this.ok) return;
     this.tone({ dur: 0.09, gain: 0.2, type: 'square', freq: 1250 });
     this.tone({ t: 0.14, dur: 0.09, gain: 0.2, type: 'square', freq: 1250 });
+  }
+
+  // ---------- зомби ----------
+  // Узел со смещением звука влево/вправо (−1..1): слышно, с какой стороны зомби
+  panOut(pan = 0) {
+    const c = this.ctx;
+    if (!c.createStereoPanner) return this.master;
+    const p = c.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    p.connect(this.master);
+    setTimeout(() => { try { p.disconnect(); } catch {} }, 2500);
+    return p;
+  }
+
+  // Хрип зомби: vol 0..1 — по близости, pitch — ниже у громилы, выше у бегуна
+  groan(pan = 0, vol = 1, pitch = 1) {
+    if (!this.ok) return;
+    const out = this.panOut(pan);
+    const v = Math.max(0.12, Math.min(1, vol));
+    const f = (62 + Math.random() * 26) * pitch;
+    const dur = 0.55 + Math.random() * 0.5;
+    this.tone({ dur, gain: 0.2 * v, type: 'sawtooth', freq: f, freqEnd: f * (0.72 + Math.random() * 0.5), attack: 0.08, out });
+    this.tone({ dur: dur * 0.9, gain: 0.1 * v, type: 'square', freq: f * 1.51, freqEnd: f * 1.2, attack: 0.1, out });
+    this.noiseBurst({ dur, gain: 0.16 * v, type: 'bandpass', freq: 520 * pitch, freqEnd: 300 * pitch, q: 2.2, attack: 0.12, out });
+  }
+
+  // Замах перед ударом: короткий рык
+  snarl(pan = 0, pitch = 1) {
+    if (!this.ok) return;
+    const out = this.panOut(pan);
+    this.tone({ dur: 0.3, gain: 0.26, type: 'sawtooth', freq: 120 * pitch, freqEnd: 210 * pitch, attack: 0.03, out });
+    this.noiseBurst({ dur: 0.28, gain: 0.22, type: 'bandpass', freq: 900 * pitch, freqEnd: 1600 * pitch, q: 1.6, attack: 0.04, out });
+  }
+
+  zombieDown(pan = 0, pitch = 1) {
+    if (!this.ok) return;
+    const out = this.panOut(pan);
+    this.tone({ dur: 0.4, gain: 0.26, type: 'sawtooth', freq: 150 * pitch, freqEnd: 48 * pitch, attack: 0.01, out });
+    this.noiseBurst({ t: 0.32, dur: 0.16, gain: 0.3, freq: 480, freqEnd: 110, out });
+    this.tone({ t: 0.32, dur: 0.16, gain: 0.3, freq: 82, freqEnd: 40, out });
+  }
+
+  rise(pan = 0) {
+    if (!this.ok) return;
+    this.noiseBurst({ dur: 0.7, gain: 0.14, type: 'bandpass', freq: 240, freqEnd: 700, q: 0.9, attack: 0.2, out: this.panOut(pan) });
+  }
+
+  waveStart() {
+    if (!this.ok) return;
+    this.tone({ dur: 1.5, gain: 0.3, type: 'sawtooth', freq: 55, freqEnd: 49, attack: 0.3 });
+    this.tone({ dur: 1.3, gain: 0.14, type: 'triangle', freq: 110, freqEnd: 165, attack: 0.5 });
+    this.noiseBurst({ dur: 1.3, gain: 0.1, type: 'bandpass', freq: 300, freqEnd: 1200, q: 1.5, attack: 0.6 });
+  }
+
+  waveClear() {
+    if (!this.ok) return;
+    this.tone({ dur: 0.16, gain: 0.22, type: 'triangle', freq: 660 });
+    this.tone({ t: 0.13, dur: 0.16, gain: 0.22, type: 'triangle', freq: 880 });
+    this.tone({ t: 0.26, dur: 0.4, gain: 0.24, type: 'triangle', freq: 1320 });
   }
 }
 

@@ -34,7 +34,7 @@ export class Hud {
       nadeBtn: { flash: $('btn-flash'), smoke: $('btn-smoke') }, nadeCnt: { flash: $('cnt-flash'), smoke: $('cnt-smoke') },
       wkind: $('weapon-kind'), wsil: document.querySelector('#wpn-sil use'), swapSil: $('swap-sil'), ring: $('fire-ring'),
       fireIco: $('fire-ico'), fireLabel: $('fire-label'), fireBtn: $('btn-fire'), infected: $('infected'),
-      deathTitle: $('death-title'), deathNote: $('death-note'), hurt: $('hurt'), dirs: $('dmg-dirs'),
+      deathTitle: $('death-title'), deathNote: $('death-note'), hurt: $('hurt'), dirs: $('dmg-dirs'), radar: $('radar'),
     };
     this.dirEls = new Map();
     this.ring = { n: -1, mag: 0, reload: null, segs: [] };
@@ -205,6 +205,49 @@ export class Hud {
     this.el.fireIco.setAttribute('href', on ? '#i-knife' : '#i-fire');
     this.el.fireLabel.textContent = on ? 'Удар' : 'Огонь';
     this.el.fireBtn.setAttribute('aria-label', on ? 'Удар ножом' : 'Огонь');
+  }
+
+  // Одиночный режим против зомби: радар вместо ленты убийств
+  setSolo(on) {
+    this.el.root.classList.toggle('zombies', !!on);
+    this.el.radar.hidden = !on;
+    this.radarKey = '';
+  }
+
+  // Радар: игрок в центре, взгляд вверх. list: [{a (рад, 0 — прямо, + вправо), d (м), type, state}], fovHalf — половина угла обзора, рад
+  radar(list, fovHalf, range = 12) {
+    const c = this.el.radar;
+    const css = c.clientWidth || 92;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const px = Math.round(css * dpr);
+    if (c.width !== px) { c.width = px; c.height = px; }
+    const g = c.getContext('2d');
+    const R = px / 2 - dpr * 1.5, cx = px / 2, cy = px / 2;
+    g.clearRect(0, 0, px, px);
+    g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2);
+    g.fillStyle = 'rgba(16, 20, 14, .5)'; g.fill();
+    // сектор обзора
+    g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, R, -Math.PI / 2 - fovHalf, -Math.PI / 2 + fovHalf); g.closePath();
+    g.fillStyle = 'rgba(244, 241, 230, .13)'; g.fill();
+    g.lineWidth = dpr;
+    g.strokeStyle = 'rgba(244, 241, 230, .22)';
+    g.beginPath(); g.arc(cx, cy, R / 2, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = 'rgba(244, 241, 230, .55)';
+    g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.stroke();
+    for (const z of list) {
+      const far = z.d > range;
+      const r = (Math.min(z.d, range) / range) * (R - dpr * 3);
+      const x = cx + Math.sin(z.a) * r, y = cy - Math.cos(z.a) * r;
+      const size = (z.type === 'brute' ? 4.6 : z.type === 'runner' ? 2.6 : 3.3) * dpr * (far ? 0.7 : 1);
+      g.globalAlpha = z.state === 'stun' ? 0.5 : z.state === 'rise' ? 0.65 : 1;
+      g.beginPath(); g.arc(x, y, size, 0, Math.PI * 2);
+      if (z.state === 'rise') { g.lineWidth = dpr * 1.3; g.strokeStyle = '#f0533f'; g.stroke(); }
+      else { g.fillStyle = z.near ? '#ffd9d2' : '#f0533f'; g.fill(); }
+    }
+    g.globalAlpha = 1;
+    // игрок
+    g.fillStyle = '#f2a71b';
+    g.beginPath(); g.moveTo(cx, cy - 5 * dpr); g.lineTo(cx + 3.6 * dpr, cy + 3.6 * dpr); g.lineTo(cx - 3.6 * dpr, cy + 3.6 * dpr); g.closePath(); g.fill();
   }
 
   crosshair(onTarget, hidden) {
