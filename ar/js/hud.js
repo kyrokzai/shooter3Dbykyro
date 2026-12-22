@@ -21,6 +21,18 @@ export function ringArcs(n, r = 45, gap = null) {
   return out;
 }
 
+// Записи в DOM только при изменении: повторная запись того же текста заново считает раскладку
+const text = (el, v) => { v = String(v); if (el._v !== v || el.textContent !== v) { el._v = v; el.textContent = v; } };
+const fade = (el, v) => {
+  const o = v <= 0 ? '0' : Math.min(1, v).toFixed(3);
+  if (el._o === o) return;
+  el._o = o;
+  el.style.opacity = o;
+  el.style.visibility = o === '0' ? 'hidden' : '';   // невидимый слой не участвует в сборке кадра
+};
+const flag = (el, name, on) => { if (el.classList.contains(name) !== on) el.classList.toggle(name, on); };
+const hide = (el, on) => { if (el.hidden !== on) el.hidden = on; };
+
 export class Hud {
   constructor() {
     this.el = {
@@ -40,6 +52,8 @@ export class Hud {
     this.ring = { n: -1, mag: 0, reload: null, segs: [] };
     this.blind = { t0: 0, dur: 0, k: 0 };
     this.fogK = 0;
+    this.radarAt = 0;
+    this.radarCss = 0;
     this.warnUntil = 0;
     this.tagEls = [];
     this.msgTimer = 0;
@@ -159,14 +173,14 @@ export class Hud {
       const u = (now - b.t0) / (b.dur * 1000);
       const white = u < 0.4 ? b.k : b.k * Math.max(0, 1 - (u - 0.4) / 0.45);
       const after = u < 0.15 ? 0 : Math.max(0, 0.75 * b.k * (1 - (u - 0.15) / 0.85));
-      this.el.flash.style.opacity = Math.min(1, white * 1.05).toFixed(3);
-      this.el.after.style.opacity = after.toFixed(3);
-      if (u >= 1) { this.blind = { t0: 0, dur: 0, k: 0 }; this.el.flash.style.opacity = 0; this.el.after.style.opacity = 0; }
+      fade(this.el.flash, white * 1.05);
+      fade(this.el.after, after);
+      if (u >= 1) { this.blind = { t0: 0, dur: 0, k: 0 }; fade(this.el.flash, 0); fade(this.el.after, 0); }
     }
     const ft = this.fogTarget || 0;
     this.fogK += (ft - this.fogK) * (1 - Math.exp(-dt * (ft > this.fogK ? 2.2 : 0.9)));
     if (this.fogK < 0.004 && !ft) this.fogK = 0;
-    this.el.fog.style.opacity = this.fogK.toFixed(3);
+    fade(this.el.fog, this.fogK);
     if (!this.el.warn.hidden && now > this.warnUntil) this.el.warn.hidden = true;
   }
 
@@ -180,10 +194,10 @@ export class Hud {
 
   setTimer(ms) {
     const s = Math.max(0, Math.ceil(ms / 1000));
-    this.el.timer.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    text(this.el.timer, `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`);
   }
 
-  setTimerText(t) { this.el.timer.textContent = t; }
+  setTimerText(t) { text(this.el.timer, t); }
 
   setScore(kills, limit, place, total) {
     this.el.kills.textContent = kills;
@@ -211,17 +225,22 @@ export class Hud {
   setSolo(on) {
     this.el.root.classList.toggle('zombies', !!on);
     this.el.radar.hidden = !on;
-    this.radarKey = '';
+    this.radarAt = 0;
   }
+
+  resized() { this.radarCss = 0; }
 
   // Радар: игрок в центре, взгляд вверх. list: [{a (рад, 0 — прямо, + вправо), d (м), type, state}], fovHalf — половина угла обзора, рад
   radar(list, fovHalf, range = 12) {
+    const now = performance.now();
+    if (now - this.radarAt < 30) return;   // 30 раз в секунду достаточно
+    this.radarAt = now;
     const c = this.el.radar;
-    const css = c.clientWidth || 92;
-    const dpr = Math.min(3, window.devicePixelRatio || 1);
-    const px = Math.round(css * dpr);
+    this.radarCss ||= c.clientWidth || 92;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const px = Math.round(this.radarCss * dpr);
     if (c.width !== px) { c.width = px; c.height = px; }
-    const g = c.getContext('2d');
+    const g = this.radarCtx ||= c.getContext('2d');
     const R = px / 2 - dpr * 1.5, cx = px / 2, cy = px / 2;
     g.clearRect(0, 0, px, px);
     g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2);
@@ -251,11 +270,11 @@ export class Hud {
   }
 
   crosshair(onTarget, hidden) {
-    this.el.cross.classList.toggle('on', !!onTarget);
-    this.el.cross.classList.toggle('hide', !!hidden);
+    flag(this.el.cross, 'on', !!onTarget);
+    flag(this.el.cross, 'hide', !!hidden);
   }
 
-  scope(on) { this.el.scope.hidden = !on; }
+  scope(on) { hide(this.el.scope, !on); }
 
   setAimActive(on) { this.el.aim.classList.toggle('active', on); }
 
@@ -320,7 +339,7 @@ export class Hud {
     for (const [id, el] of this.dirEls) if (!seen.has(id)) { el.remove(); this.dirEls.delete(id); }
   }
 
-  protect(on) { this.el.protect.classList.toggle('on', on); }
+  protect(on) { flag(this.el.protect, 'on', !!on); }
 
   message(text, { warn = false, ms = 1200 } = {}) {
     const m = this.el.msg;
@@ -358,7 +377,7 @@ export class Hud {
     if (on) { this.el.deathTitle.textContent = title; this.el.deathNote.textContent = note; }
   }
 
-  deathCountdown(sec) { this.el.deathSec.textContent = Math.max(0, Math.ceil(sec)); }
+  deathCountdown(sec) { text(this.el.deathSec, Math.max(0, Math.ceil(sec))); }
 
   // tags: [{x, y, name, status, hp, max, unknown, dead, smoked, mate, zombie}]
   tags(list) {
@@ -375,20 +394,16 @@ export class Hud {
       if (!t.shown) { t.x = d.x; t.y = d.y; }
       t.x += (d.x - t.x) * 0.5;
       t.y += (d.y - t.y) * 0.5;
-      t.el.style.left = `${t.x}px`;
-      t.el.style.top = `${t.y}px`;
-      t.el.style.opacity = 1;
-      t.el.classList.toggle('unknown', !!d.unknown);
-      t.el.classList.toggle('smoked', !!d.smoked);
-      t.el.classList.toggle('dead', !!d.dead);
-      t.el.classList.toggle('mate', !!d.mate);
-      t.el.classList.toggle('zombie', !!d.zombie);
-      t.el.classList.toggle('shooter', !!d.shooter);
-      if (t.name.textContent !== d.name) t.name.textContent = d.name;
-      const st = d.status || '';
-      if (t.status.textContent !== st) t.status.textContent = st;
-      t.bar.style.width = `${Math.max(0, Math.min(1, d.hp / d.max)) * 100}%`;
-      t.bar.parentElement.style.display = d.max ? '' : 'none';
+      // двигаем через transform: без пересчёта раскладки
+      t.el.style.transform = `translate(${t.x.toFixed(1)}px, ${t.y.toFixed(1)}px) translate(-50%, -100%)`;
+      if (!t.shown) t.el.style.opacity = 1;
+      for (const k of ['unknown', 'smoked', 'dead', 'mate', 'zombie', 'shooter']) flag(t.el, k, !!d[k]);
+      text(t.name, d.name);
+      text(t.status, d.status || '');
+      const w = `${Math.round(Math.max(0, Math.min(1, d.hp / d.max)) * 100)}%`;
+      if (d.max && t.w !== w) { t.w = w; t.bar.style.width = w; }
+      const show = d.max ? '' : 'none';
+      if (t.barOn !== show) { t.barOn = show; t.bar.parentElement.style.display = show; }
       t.shown = true;
     });
   }
@@ -410,11 +425,11 @@ export class Hud {
     this.message('');
     this.el.vignette.className = '';
     this.blind = { t0: 0, dur: 0, k: 0 };
-    this.el.flash.style.opacity = 0;
-    this.el.after.style.opacity = 0;
+    fade(this.el.flash, 0);
+    fade(this.el.after, 0);
     this.fogTarget = 0;
     this.fogK = 0;
-    this.el.fog.style.opacity = 0;
+    fade(this.el.fog, 0);
     this.el.warn.hidden = true;
     this.setReload(null);
     this.el.hurt.style.transition = 'none';

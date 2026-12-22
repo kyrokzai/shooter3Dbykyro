@@ -3,10 +3,13 @@
 // Плюс «мировой» слой: гранаты и дым, привязанные к комнате по гироскопу.
 import * as THREE from 'three';
 import { RoomEnvironment } from '../vendor/three/addons/RoomEnvironment.js';
-import { makeMaterials, buildWeaponModels, buildKnife, buildGrenade } from './models.js';
+import { Armory } from './models.js';
 import { Arms, handQuat, gripSocket } from './arms.js';
 import { World } from './world.js';
+import { SpriteBatch, TILE } from './sprites.js';
+import { loadModel } from './assets.js';
 
+const SKY = new THREE.Color(0xdfe8ff);
 const ease = (t) => t * t * (3 - 2 * t);
 const clamp01 = (t) => Math.max(0, Math.min(1, t));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -57,8 +60,17 @@ const MELEE_R = { pos: new THREE.Vector3(0.19, -0.14, -0.38), quat: handQuat([-0
 export const ACTION_DUR = { knife: 0.62, throw: 1.0 };
 export const THROW_RELEASE = 0.58;
 
+let assets = null;
+// Модели рук и оружия. Можно звать заранее, пока открыто меню
+export function loadViewModels() {
+  assets ||= Promise.all(['arm', 'w-rifle', 'w-sniper', 'w-pistol', 'w-gear'].map(loadModel))
+    .then(([arm, rifle, sniper, pistol, gear]) => ({ arm, rifle, sniper, pistol, gear }));
+  assets.catch(() => { assets = null; });
+  return assets;
+}
+
 export class View3D {
-  constructor(canvas) {
+  constructor(canvas, models) {
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -75,10 +87,12 @@ export class View3D {
     this.scene.environmentIntensity = 0.75;
     pmrem.dispose();
 
-    this.scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x3a3328, 0.9));
+    this.hemi = new THREE.HemisphereLight(0xdfe8ff, 0x3a3328, 0.9);
+    this.scene.add(this.hemi);
     const key = new THREE.DirectionalLight(0xffffff, 1.6);
     key.position.set(-0.6, 1.2, 0.8);
     this.scene.add(key);
+    this.key = key;
     const rim = new THREE.DirectionalLight(0xffd2b0, 0.6);
     rim.position.set(1, 0.2, -1);
     this.scene.add(rim);
@@ -86,8 +100,8 @@ export class View3D {
     this.muzzleLight = new THREE.PointLight(0xffa24a, 0, 1.4, 2);
     this.scene.add(this.muzzleLight);
 
-    this.M = makeMaterials();
-    this.models = buildWeaponModels(this.M);
+    this.armory = new Armory(models);
+    this.models = this.armory.weapons;
     this.rig = new THREE.Group();
     this.scene.add(this.rig);
     for (const m of Object.values(this.models)) {
@@ -99,15 +113,15 @@ export class View3D {
     }
 
     // руки
-    this.arms = new Arms(this.M);
+    this.arms = new Arms(models.arm);
     this.scene.add(this.arms.group);
-    this.knife = buildKnife(this.M);
+    this.knife = this.armory.knife();
     this.knife.position.set(-0.031, 0.0, -0.052);
     this.knife.visible = false;
     this.arms.left.hand.inner.add(this.knife);
     this.handNades = {};
     for (const kind of ['flash', 'smoke']) {
-      const n = buildGrenade(this.M, kind);
+      const n = this.armory.grenade(kind);
       n.group.position.set(-0.04, -0.005, -0.06);
       n.group.visible = false;
       this.arms.left.hand.inner.add(n.group);
@@ -116,18 +130,21 @@ export class View3D {
     this.pinFly = null;
 
     // мир (гранаты и дым)
-    this.world = new World(this.M, this.env);
+    this.world = new World(this.armory, this.env);
 
-    // гильзы
+    // вспышка, дым из ствола, искры — один вызов отрисовки
+    this.vfx = new SpriteBatch(this.scene, 48, { near: [0.03, 0.12], order: 5 });
+    this.puffs = [];
+
+    // гильзы — тоже один вызов
     this.shells = [];
-    const shellGeo = new THREE.CylinderGeometry(0.0045, 0.0045, 1, 10);
-    for (let i = 0; i < 14; i++) {
-      const s = new THREE.Mesh(shellGeo, this.M.brass);
-      s.visible = false;
-      s.userData = { v: new THREE.Vector3(), w: new THREE.Vector3(), life: 0 };
-      this.scene.add(s);
-      this.shells.push(s);
-    }
+    this.shellMesh = new THREE.InstancedMesh(new THREE.LatheGeometry([
+      [0, -0.5], [0.0046, -0.5], [0.0046, -0.45], [0.0037, -0.43], [0.0037, -0.4], [0.0045, -0.38], [0.0044, 0.5], [0.0036, 0.5], [0.0036, 0.1], [0, 0.1],
+    ].map(([x, y]) => new THREE.Vector2(x, y)), 10), this.armory.brass, 14);
+    this.shellMesh.frustumCulled = false;
+    this.shellMesh.visible = false;
+    this.scene.add(this.shellMesh);
+    for (let i = 0; i < 14; i++) this.shells.push({ pos: new THREE.Vector3(), rot: new THREE.Euler(), v: new THREE.Vector3(), w: new THREE.Vector3(), len: 0.02, life: 0, delay: 0 });
     this.shellIdx = 0;
 
     this.cur = null;
@@ -151,6 +168,7 @@ export class View3D {
     this.events = [];
     this.motion = null;
 
+    this._tint = new THREE.Color();
     this.tmpV = new THREE.Vector3();
     this.tmpQ = new THREE.Quaternion();
     this._p = new THREE.Vector3();
@@ -160,13 +178,39 @@ export class View3D {
     this._kq = new THREE.Quaternion();
   }
 
-  resize(w, h) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.renderer.setPixelRatio(dpr);
+  // quality — доля полного разрешения (см. Governor)
+  resize(w, h, quality = 1) {
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * quality);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.fov = w >= h ? 52 : 70;
     this.camera.updateProjectionMatrix();
+  }
+
+  // Свет комнаты с камеры: в тёмной комнате темнеют и зомби, и оружие (оружие слабее, чтобы было видно)
+  setRoomLight({ k, tint, side }) {
+    const own = 0.35 + 0.65 * k, c = this._tint.setRGB(tint[0], tint[1], tint[2]);
+    this.scene.environmentIntensity = 0.75 * own;
+    this.hemi.intensity = 0.9 * own;
+    this.key.intensity = 1.6 * own;
+    this.key.position.x = -0.6 + side * 1.6;
+    this.hemi.color.copy(SKY).multiply(c);
+    this.key.color.copy(c);
+    this.world.setLight(k, c);
+    this.vfx.setLight(c);
+  }
+
+  // Шейдеры и текстуры готовятся до боя: без рывка при первой смене оружия и первом выстреле
+  prewarm() {
+    const shown = [...Object.values(this.models).map((m) => m.group), this.knife, ...Object.values(this.handNades).map((n) => n.group), this.shellMesh];
+    const was = shown.map((o) => o.visible);
+    for (const o of shown) o.visible = true;
+    this.renderer.compile(this.scene, this.camera);
+    this.scene.traverse((o) => {
+      const m = o.material;
+      if (m) for (const t of [m.map, m.normalMap, m.roughnessMap]) if (t) this.renderer.initTexture(t);
+    });
+    shown.forEach((o, i) => { o.visible = was[i]; });
   }
 
   setWeapon(id, animate = true) {
@@ -234,10 +278,9 @@ export class View3D {
     this.recoil.yaw += (Math.random() - 0.5) * w.recoil.pitch * 0.4;
     this.recoil.roll += (Math.random() - 0.5) * w.recoil.pitch * 0.5;
     this.flashUntil = this.time + (w.id === 'sniper' ? 0.07 : 0.045);
-    const f = this.cur.flash;
-    f.rotation.z = Math.random() * Math.PI;
-    f.scale.setScalar(0.8 + Math.random() * 0.45);
-    f.userData.star.rotation.z = Math.random() * Math.PI;
+    this.flash = { rot: Math.random() * 6, k: (0.8 + Math.random() * 0.45) * this.cur.flash, tile: TILE.star + (Math.random() < 0.5 ? 0 : 1) };
+    if (this.puffs.length > 10) this.puffs.shift();
+    this.puffs.push({ t: -0.03, life: 0.55 + Math.random() * 0.3, k: this.cur.flash, rot: Math.random() * 6, tile: TILE.smoke + ((Math.random() * 4) | 0), pos: null, dx: (Math.random() - 0.5) * 0.08 });
     this.sprintBlock = Math.max(this.sprintBlock, 0.7);
     if (w.id === 'sniper') this.bolt = { t0: this.time + 0.12 };
     if (w.id === 'pistol') this.slideKick = 1;
@@ -246,15 +289,14 @@ export class View3D {
 
   spawnShell(delay = 0) {
     const s = this.shells[this.shellIdx++ % this.shells.length];
-    this.cur.eject.getWorldPosition(s.position);
-    s.scale.set(1, this.cur.shell, 1);
-    s.rotation.set(Math.random() * 3, Math.random() * 3, Math.PI / 2);
-    s.userData.v.set(0.7 + Math.random() * 0.35, 0.55 + Math.random() * 0.3, 0.15 + Math.random() * 0.2);
-    s.userData.w.set(Math.random() * 20, Math.random() * 20, Math.random() * 20);
-    s.userData.life = 0.9 + delay;
-    s.userData.delay = delay;
-    s.userData.fromEject = delay > 0;
-    s.visible = delay <= 0;
+    const rnd = Math.random;
+    this.cur.eject.getWorldPosition(s.pos);
+    s.len = this.cur.shell;
+    s.rot.set(rnd() * 3, rnd() * 3, Math.PI / 2);
+    s.v.set(0.7 + rnd() * 0.35, 0.55 + rnd() * 0.3, 0.15 + rnd() * 0.2);
+    s.w.set(rnd() * 20, rnd() * 20, rnd() * 20);
+    s.life = 0.9 + delay;
+    s.delay = delay;
   }
 
   drainEvents() { const e = this.events; this.events = []; return e; }
@@ -491,30 +533,56 @@ export class View3D {
     this.arms.update(dt);
 
     // вспышка
-    const flashOn = t < this.flashUntil;
-    mm.flash.visible = flashOn;
-    if (flashOn) {
-      mm.muzzle.getWorldPosition(this.tmpV);
-      this.muzzleLight.position.copy(this.tmpV);
+    this._updateFlash(dt, t < this.flashUntil && mm.group.visible);
+  }
+
+  _updateFlash(dt, on) {
+    const fx = this.vfx, m = this.cur, at = this.tmpV;
+    fx.begin();
+    this.muzzleLight.intensity = 0;
+    if (on || this.puffs.length) m.muzzle.getWorldPosition(at);
+    if (on) {
+      const { rot, k, tile } = this.flash;
+      // язык пламени тянется по стволу: направление ствола на экране
+      const d = this._p.set(0, 0, -1).transformDirection(m.group.matrixWorld);
+      const z = -at.z, sx = d.x + at.x / z * d.z, sy = d.y + at.y / z * d.z, len = Math.hypot(sx, sy);
+      const L = 0.2 * k;
+      fx.push(at.x, at.y, at.z, 0.42 * k, 1, 0.75, 0.45, 0.5, 0, TILE.glow, 1);
+      fx.push(at.x + sx * L * 0.45, at.y + sy * L * 0.45, at.z, L, 1, 0.9, 0.7, 1, Math.atan2(sy, sx) - Math.PI / 2, TILE.flame, 1, Math.max(0.5, Math.min(1.4, len * 2)));
+      fx.push(at.x, at.y, at.z + 0.004, 0.26 * k, 1, 0.92, 0.75, 1, rot, tile, 1);
+      this.muzzleLight.position.copy(at);
       this.muzzleLight.intensity = this.curId === 'sniper' ? 6 : 3.5;
-    } else this.muzzleLight.intensity = 0;
+    }
+    for (let i = this.puffs.length - 1; i >= 0; i--) {
+      const p = this.puffs[i];
+      p.t += dt;
+      if (p.t >= p.life) { this.puffs.splice(i, 1); continue; }
+      if (p.t <= 0) continue;
+      p.pos ||= at.clone();
+      const q = p.t / p.life;
+      fx.push(p.pos.x + p.dx * q, p.pos.y + 0.09 * q, p.pos.z - 0.05 * q, (0.05 + 0.16 * Math.sqrt(q)) * p.k, 0.8, 0.8, 0.78, 0.3 * (1 - q) * (1 - q), p.rot + q * 0.5, p.tile);
+    }
+    fx.end(null);
   }
 
   _updateShells(dt) {
+    let n = 0;
     for (const s of this.shells) {
-      const u = s.userData;
-      if (u.life <= 0) continue;
-      u.life -= dt;
-      if (u.delay > 0) {
-        u.delay -= dt;
-        if (u.delay <= 0) { s.visible = !this.hidden; if (this.cur) this.cur.eject.getWorldPosition(s.position); }
+      if (s.life <= 0) continue;
+      s.life -= dt;
+      if (s.delay > 0) {
+        s.delay -= dt;
+        if (this.cur) this.cur.eject.getWorldPosition(s.pos);
         continue;
       }
-      u.v.y -= 3.2 * dt;
-      s.position.addScaledVector(u.v, dt);
-      s.rotation.x += u.w.x * dt; s.rotation.y += u.w.y * dt; s.rotation.z += u.w.z * dt;
-      if (u.life <= 0) s.visible = false;
+      s.v.y -= 3.2 * dt;
+      s.pos.addScaledVector(s.v, dt);
+      s.rot.x += s.w.x * dt; s.rot.y += s.w.y * dt; s.rot.z += s.w.z * dt;
+      this.shellMesh.setMatrixAt(n++, this._m.compose(s.pos, this._q.setFromEuler(s.rot), this._p.set(1, s.len, 1)));
     }
+    this.shellMesh.count = n;
+    this.shellMesh.visible = n > 0 && !this.hidden;
+    if (n) this.shellMesh.instanceMatrix.needsUpdate = true;
   }
 
   _launchPin(kind) {
@@ -544,6 +612,7 @@ export class View3D {
     const r = this.renderer;
     r.clear();
     if (this.world.active) {
+      this.world.flush();
       r.render(this.world.scene, this.world.camera);
       r.clearDepth();
     }

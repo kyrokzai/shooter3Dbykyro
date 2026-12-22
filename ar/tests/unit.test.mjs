@@ -1,6 +1,11 @@
 // Запуск: node --test ar/tests/
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { Governor, roomLight } from '../js/quality.js';
+import { looksRight } from '../js/landmarker.js';
+import { Detector } from '../js/detector.js';
 import { buildBody, hitZone, pickTarget, torsoSamplePoly } from '../js/body.js';
 import { computeSignature, similarity, identify } from '../js/signature.js';
 import { HostLogic, INFECTED } from '../js/hostlogic.js';
@@ -619,4 +624,86 @@ test('зомби: направление на зомби относительн�
   assert.ok(Math.abs(bearing(FWD, -5, 0) + Math.PI / 2) < 1e-9, 'слева');
   assert.ok(Math.abs(Math.abs(bearing(FWD, 0, 5)) - Math.PI) < 1e-9, 'сзади');
   assert.ok(Math.abs(bearing({ x: 1, z: 0 }, 0, 5) - Math.PI / 2) < 1e-9, 'смотрим на +X, +Z справа');
+});
+
+// ---------- Подстройка под телефон и комнату ----------
+const feed = (g, ms, windows) => { let n = 0; for (let i = 0; i < windows * 45; i++) if (g.tick(typeof ms === 'function' ? ms(g.scale) : ms)) n++; return n; };
+
+test('разрешение: снижается, когда видеочип не успевает, и останавливается на 60 кадрах', () => {
+  const g = new Governor();
+  feed(g, (s) => 12 + 18 * s * s, 40);              // полное разрешение — 30 мс, 0,55 — 17,4 мс
+  assert.ok(g.scale < 0.75 && g.scale >= 0.55, String(g.scale));
+});
+
+test('разрешение: при ограничении 30 кадров/с картинка остаётся полной', () => {
+  const g = new Governor();
+  feed(g, 33.3, 20);
+  assert.equal(g.scale, 1);
+});
+
+test('разрешение: возвращается, когда появился запас; паузы не считаются', () => {
+  const g = new Governor();
+  feed(g, (s) => 12 + 18 * s * s, 12);
+  assert.ok(g.scale < 1);
+  assert.equal(g.tick(4000), false);
+  feed(g, 16.7, 150);
+  assert.equal(g.scale, 1);
+});
+
+test('свет комнаты: сила, оттенок и сторона', () => {
+  const img = (f) => { const d = new Uint8ClampedArray(24 * 14 * 4); for (let i = 0; i < 24 * 14; i++) d.set([...f(i % 24), 255], i * 4); return roomLight(d, 24, 14); };
+  const day = img(() => [118, 118, 118]), night = img(() => [30, 30, 30]), lamp = img(() => [160, 120, 70]), side = img((x) => (x > 11 ? [200, 200, 200] : [60, 60, 60]));
+  assert.ok(Math.abs(day.k - 1) < 0.15, String(day.k));
+  assert.equal(night.k, 0.4);
+  assert.ok(lamp.tint[0] > 1.05 && lamp.tint[2] < 0.95, String(lamp.tint));
+  assert.ok(side.side > 0.3 && Math.abs(day.side) < 1e-6);
+  assert.deepEqual(img(() => [0, 0, 0]).tint, [1, 1, 1]);
+});
+
+test('проверочный кадр: верная поза принимается, пустая и чужая — нет', () => {
+  const p = Array.from({ length: 33 }, () => ({ x: 0, y: 0 }));
+  Object.assign(p[0], { x: 0.5, y: 0.15 }); Object.assign(p[11], { x: 0.58, y: 0.22 }); Object.assign(p[12], { x: 0.42, y: 0.22 });
+  Object.assign(p[23], { x: 0.54, y: 0.45 }); Object.assign(p[24], { x: 0.46, y: 0.45 });
+  assert.equal(looksRight([p]), true);
+  assert.equal(looksRight([]), false);
+  assert.equal(looksRight([p.map((q) => ({ x: q.x, y: q.y + 0.2 }))]), false);
+});
+
+test('свежесть данных: у медленного телефона срок длиннее, но не бесконечный', () => {
+  const run = (period, age) => {
+    const d = Object.create(Detector.prototype);
+    Object.assign(d, { rhythm: 0, time: 0, runs: 0 });
+    for (let i = 0; i < 6; i++) { d.time = performance.now() - period; d._accept([], { W: 480, H: 222, zoom: 1, detZoom: 1, now: performance.now() }); }
+    d.time = performance.now() - age;
+    return d.fresh(400);
+  };
+  assert.equal(run(90, 380), true);
+  assert.equal(run(90, 450), false, 'быстрый телефон: 450 мс — уже старые');
+  assert.equal(run(1000, 1150), true, 'медленный: ждём следующий кадр');
+  assert.equal(run(2500, 1600), false, 'дольше полутора секунд не ждём');
+});
+
+// ---------- Файлы ----------
+const AR = new URL('../', import.meta.url);
+const read = (f) => readFileSync(new URL(f, AR));
+const mark = (f) => createHash('sha1').update(read(f)).digest('hex').slice(0, 8);
+
+test('отпечатки моделей и three.min.js совпадают с файлами (tools/stamp.py)', () => {
+  const src = read('js/files.js').toString();
+  for (const f of readdirSync(new URL('models/', AR)).filter((n) => !n.startsWith('.'))) assert.ok(src.includes(`'${f}': '${mark(`models/${f}`)}'`), f);
+  const page = read('index.html').toString();
+  const h = [...page.matchAll(/three\.min\.js\?h=(\w+)/g)].map((m) => m[1]);
+  assert.ok(h.length === 2 && h.every((x) => x === mark('vendor/three/three.min.js')));
+});
+
+test('в three.min.js есть всё, что использует игра (tools/build-three.sh)', async () => {
+  const three = await import('../vendor/three/three.min.js');
+  for (const f of readdirSync(new URL('js/', AR))) {
+    for (const [, name] of read(`js/${f}`).toString().matchAll(/THREE\.([A-Z]\w*)/g)) assert.ok(name in three, `${f}: THREE.${name}`);
+  }
+});
+
+test('все модули предзагружаются в index.html', () => {
+  const page = read('index.html').toString();
+  for (const f of readdirSync(new URL('js/', AR)).filter((n) => !['main.js', 'detector-worker.js'].includes(n))) assert.ok(page.includes(`modulepreload" href="js/${f}"`), f);
 });

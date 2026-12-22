@@ -35,7 +35,7 @@
   --friend: #5fc6e8;        /* защита, дым, справка */
   --ok: #9bc86a;
   --hud: #f4f1e6;
-  --glass: rgba(16, 20, 14, .44);
+  --glass: rgba(16, 20, 14, .52);
   --glass-line: rgba(230, 223, 200, .4);
   --hud-shadow: 0 1px 2px rgba(0, 0, 0, .85), 0 0 10px rgba(0, 0, 0, .35);
   --cond: "Fira Sans Extra Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
@@ -263,7 +263,7 @@ select {
 /* откуда стреляют: дуга вокруг прицела, повёрнута в сторону стрелка */
 #dmg-dirs { position: absolute; inset: 0; }
 .dmg-dir { position: absolute; left: 50%; top: 50%; width: 64vmin; height: 64vmin; margin: -32vmin 0 0 -32vmin; overflow: visible;
-  filter: drop-shadow(0 0 6px rgba(240, 60, 30, .7)); }
+  will-change: transform, opacity; filter: drop-shadow(0 0 6px rgba(240, 60, 30, .7)); }
 .dmg-dir path { fill: none; }
 #vignette.low { opacity: .65; animation: pulse 1.1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
@@ -319,7 +319,7 @@ select {
 
 /* метки над людьми */
 #tags { position: absolute; inset: 0; }
-.tag { position: absolute; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; gap: 3px; padding-bottom: 10px; transition: opacity .2s; }
+.tag { position: absolute; left: 0; top: 0; will-change: transform; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; gap: 3px; padding-bottom: 10px; transition: opacity .2s; }
 .tag::after { content: ""; position: absolute; left: 50%; bottom: 0; width: 10px; height: 6px; margin-left: -5px; background: var(--hostile);
   clip-path: polygon(0 0, 100% 0, 50% 100%); filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .6)); }
 .tag-name { font: 700 16px/1 var(--cond); white-space: nowrap; }
@@ -344,8 +344,7 @@ select {
 
 /* левый верхний угол: пауза, время, здоровье, лента */
 .hud-tl { position: absolute; top: calc(10px + var(--sat)); left: calc(14px + var(--sal)); display: flex; align-items: center; gap: 12px; }
-.round-btn { width: 38px; height: 38px; border-radius: 6px; border: 1px solid var(--glass-line); background: var(--glass); display: grid; place-items: center; color: var(--hud);
-  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.round-btn { width: 38px; height: 38px; border-radius: 6px; border: 1px solid var(--glass-line); background: var(--glass); display: grid; place-items: center; color: var(--hud); }
 .round-btn svg { width: 18px; height: 18px; fill: currentColor; }
 #timer { font: 700 22px/1 var(--cond); letter-spacing: .02em; }
 
@@ -370,7 +369,7 @@ select {
 @keyframes feedin { from { opacity: 0; transform: translateX(-16px); } }
 
 /* радар в режиме против зомби: на месте ленты убийств */
-#radar { position: absolute; left: calc(16px + var(--sal)); top: calc(96px + var(--sat)); width: 92px; height: 92px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .6)); }
+#radar { position: absolute; left: calc(16px + var(--sal)); top: calc(96px + var(--sat)); width: 92px; height: 92px; border-radius: 50%; box-shadow: 0 1px 3px rgba(0, 0, 0, .5); }
 #hud.zombies #feed { display: none; }
 
 /* счёт */
@@ -416,7 +415,7 @@ select {
   border: 1.5px solid var(--glass-line); background: var(--glass); color: var(--hud);
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
   font: 700 12px/1 var(--cond); letter-spacing: .02em; text-shadow: 0 1px 2px rgba(0, 0, 0, .7);
-  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); box-shadow: 0 3px 12px rgba(0, 0, 0, .22);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, .22);
   touch-action: none; transition: transform .06s, background .1s, color .1s, border-color .1s;
 }
 .ctl svg { width: 30px; height: 30px; fill: currentColor; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .55)); }
@@ -433,7 +432,7 @@ select {
 #btn-reload svg { width: 28px; height: 28px; }
 
 /* огонь: янтарная кнопка в кольце из патронов */
-.ctl-fire { width: 116px; height: 116px; border: 0; background: none; box-shadow: none; color: var(--ink); text-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.ctl-fire { width: 116px; height: 116px; border: 0; background: none; box-shadow: none; color: var(--ink); text-shadow: none; }
 .ctl-fire::before { content: ""; position: absolute; inset: 13px; border-radius: 50%; background: rgba(242, 167, 27, .9);
   box-shadow: inset 0 0 0 1.5px rgba(255, 230, 170, .35), 0 4px 16px rgba(0, 0, 0, .35); transition: background .1s; }
 .ctl-fire .ring { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; filter: none; }
@@ -492,7 +491,7 @@ select {
 .death-timer span { display: block; font: 800 64px/1 var(--cond); }
 .death-timer small { font: 500 14px var(--cond); color: rgba(244, 241, 230, .75); }
 
-#pause { position: absolute; inset: 0; background: rgba(10, 12, 8, .72); display: grid; place-items: center; pointer-events: auto; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+#pause { position: absolute; inset: 0; background: rgba(10, 12, 8, .84); display: grid; place-items: center; pointer-events: auto; }
 .sheet { width: min(380px, 90vw); background: var(--panel-solid); border: 1px solid var(--line); border-radius: 6px; padding: 18px; display: flex; flex-direction: column; gap: 10px;
   box-shadow: inset 0 1px 0 rgba(230, 223, 200, .07), 0 20px 50px -20px rgba(0, 0, 0, .8); color: var(--text); }
 .sheet-title { font: 800 26px/1 var(--cond); }

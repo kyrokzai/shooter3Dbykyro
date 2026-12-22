@@ -1,67 +1,46 @@
 // «Мировой» слой: объекты, привязанные к комнате по гироскопу (3 степени свободы):
 // летящие гранаты, вспышки и облака дыма. Игрок стоит в начале координат, глаза на высоте EYE.
 import * as THREE from 'three';
-import { buildGrenade } from './models.js';
+import { SpriteBatch, TILE } from './sprites.js';
 
 export const EYE = 1.35;
 const GROUND = -EYE;
 const G = 9.8;
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
 
-let smokeTex = null, glowTex = null;
-function textures() {
-  if (smokeTex) return;
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d');
-  for (let i = 0; i < 22; i++) {
-    const x = 64 + (Math.random() - 0.5) * 50, y = 64 + (Math.random() - 0.5) * 50, r = 18 + Math.random() * 30;
-    const grd = g.createRadialGradient(x, y, 0, x, y, r);
-    const a = 0.12 + Math.random() * 0.16;
-    grd.addColorStop(0, `rgba(255,255,255,${a})`);
-    grd.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = grd;
-    g.fillRect(0, 0, 128, 128);
-  }
-  // мягкий край
-  const id = g.getImageData(0, 0, 128, 128);
-  for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
-    const d = Math.hypot(x - 64, y - 64) / 64;
-    const k = Math.max(0, 1 - d * d);
-    id.data[(y * 128 + x) * 4 + 3] *= k;
-  }
-  g.putImageData(id, 0, 0);
-  smokeTex = new THREE.CanvasTexture(c);
-  smokeTex.colorSpace = THREE.SRGBColorSpace;
+const SKY = new THREE.Color(0xdfe8ff), _c3 = new THREE.Color();
 
-  const c2 = document.createElement('canvas');
-  c2.width = c2.height = 64;
-  const g2 = c2.getContext('2d');
-  const rg = g2.createRadialGradient(32, 32, 0, 32, 32, 32);
-  rg.addColorStop(0, 'rgba(255,255,255,1)');
-  rg.addColorStop(0.25, 'rgba(255,250,235,0.85)');
-  rg.addColorStop(1, 'rgba(255,240,210,0)');
-  g2.fillStyle = rg;
-  g2.fillRect(0, 0, 64, 64);
-  glowTex = new THREE.CanvasTexture(c2);
-  glowTex.colorSpace = THREE.SRGBColorSpace;
-}
+const SMOKE_PUFFS = 22;
 
 export class World {
-  constructor(M, env) {
-    textures();
-    this.M = M;
+  constructor(armory, env) {
+    this.armory = armory;
     this.scene = new THREE.Scene();
     this.scene.environment = env;
-    this.scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x3a3328, 1.1));
-    const key = new THREE.DirectionalLight(0xffffff, 1.4);
-    key.position.set(-1, 3, 2);
-    this.scene.add(key);
+    this.hemi = new THREE.HemisphereLight(0xdfe8ff, 0x3a3328, 1.1);
+    this.sun = new THREE.DirectionalLight(0xffffff, 1.4);
+    this.sun.position.set(-1, 3, 2);
+    this.scene.add(this.hemi, this.sun);
+    this.floor = new SpriteBatch(this.scene, 64, { ground: true, order: 1 });   // тени и лужи
+    this.fx = new SpriteBatch(this.scene, 320);                                 // дым, вспышки, кровь
+    this.layers = new Set();   // кто ещё рисует в пакеты: функции (fx, floor)
     this.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.05, 80);
     this.nades = [];
     this.clouds = [];
     this.bursts = [];
     this.events = [];
     this.keepAlive = false;   // в сцене есть чужие объекты (зомби) — рисовать всегда
+  }
+
+  // k — яркость комнаты (1 — обычная), c — её оттенок
+  setLight(k, c) {
+    this.hemi.intensity = 1.1 * k;
+    this.sun.intensity = 1.4 * k;
+    this.scene.environmentIntensity = k;
+    this.hemi.color.copy(SKY).multiply(c);
+    this.sun.color.copy(c);
+    this.fx.setLight(_c3.copy(c).multiplyScalar(0.25 + 0.75 * k));
+    this.floor.setLight(_c3);
   }
 
   get active() { return this.keepAlive || this.nades.length > 0 || this.clouds.length > 0 || this.bursts.length > 0; }
@@ -78,47 +57,33 @@ export class World {
 
   // pos, vel — в мировых координатах; fuse — секунды до срабатывания от броска
   throwNade(kind, pos, vel, fuse, id, life = 14) {
-    const model = buildGrenade(this.M, kind);
-    model.group.remove(model.pin);
-    model.group.remove(model.spoon);
-    model.group.position.copy(pos);
-    this.scene.add(model.group);
+    const mesh = this.armory.grenade(kind, true).group;
+    mesh.position.copy(pos);
+    this.scene.add(mesh);
     this.nades.push({
-      id, kind, mesh: model.group, pos: pos.clone(), vel: vel.clone(),
+      id, kind, mesh, pos: pos.clone(), vel: vel.clone(),
       spin: new THREE.Vector3((Math.random() - 0.5) * 18, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 18),
       t: 0, fuse, life, landed: false, bounces: 0,
     });
   }
 
   burst(pos, kind) {
-    const mat = new THREE.SpriteMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, color: kind === 'flash' ? 0xffffff : 0xcfd6c8 });
-    const s = new THREE.Sprite(mat);
-    s.position.copy(pos).setY(pos.y + 0.15);
-    this.scene.add(s);
-    this.bursts.push({ s, t: 0, life: kind === 'flash' ? 0.55 : 0.4, size: kind === 'flash' ? 4.5 : 1.2 });
+    this.bursts.push({ x: pos.x, y: pos.y + 0.15, z: pos.z, flash: kind === 'flash', rot: Math.random() * 6, t: 0, life: kind === 'flash' ? 0.55 : 0.4 });
   }
 
   smoke(pos, life) {
-    const group = new THREE.Group();
-    group.position.set(pos.x, GROUND, pos.z);
-    this.scene.add(group);
     const puffs = [];
-    const N = 30;
+    const N = SMOKE_PUFFS;
     for (let i = 0; i < N; i++) {
-      const tint = 0.78 + Math.random() * 0.16;
-      const mat = new THREE.SpriteMaterial({ map: smokeTex, transparent: true, depthWrite: false, opacity: 0, color: new THREE.Color(tint, tint, tint * 0.98) });
-      mat.rotation = Math.random() * Math.PI * 2;
-      const s = new THREE.Sprite(mat);
       // равномерно по кругу и по высоте, чтобы облако не было кривым
       const a = ((i * 2.399963) % (Math.PI * 2)) + (Math.random() - 0.5) * 0.4;
       const r = Math.sqrt((i + 0.5) / N) * (0.85 + Math.random() * 0.15);
       puffs.push({
-        s, dir: new THREE.Vector3(Math.cos(a) * r, 0.12 + ((i * 7) % N) / N * 0.88, Math.sin(a) * r),
-        size: 0.9 + Math.random() * 0.7, spin: (Math.random() - 0.5) * 0.25, delay: Math.random() * 0.9,
+        x: Math.cos(a) * r, y: 0.12 + ((i * 7) % N) / N * 0.88, z: Math.sin(a) * r, tint: 0.74 + Math.random() * 0.2, tile: TILE.smoke + (i % 4),
+        size: 1.25 + Math.random() * 0.75, rot: (Math.random() - 0.5) * 1.6, spin: (Math.random() - 0.5) * 0.2, delay: Math.random() * 0.9,
       });
-      group.add(s);
     }
-    this.clouds.push({ group, puffs, t: 0, life, R: 1.45, H: 1.95, center: new THREE.Vector3(pos.x, GROUND + 0.95, pos.z) });
+    this.clouds.push({ puffs, t: 0, life, R: 1.45, H: 1.95, x: pos.x, z: pos.z, center: new THREE.Vector3(pos.x, GROUND + 0.95, pos.z) });
   }
 
   update(dt) {
@@ -169,39 +134,49 @@ export class World {
     for (let i = this.bursts.length - 1; i >= 0; i--) {
       const b = this.bursts[i];
       b.t += dt;
-      const k = b.t / b.life;
-      if (k >= 1) { this.scene.remove(b.s); b.s.material.dispose(); this.bursts.splice(i, 1); continue; }
-      b.s.scale.setScalar(b.size * (0.4 + 0.8 * Math.sqrt(k)));
-      b.s.material.opacity = 1 - k;
+      if (b.t >= b.life) this.bursts.splice(i, 1);
     }
-
     for (let i = this.clouds.length - 1; i >= 0; i--) {
       const c = this.clouds[i];
       c.t += dt;
-      const grow = Math.min(1, c.t / 2.2);
-      const fade = c.t > c.life - 3 ? Math.max(0, (c.life - c.t) / 3) : 1;
-      c.puffs.forEach((p) => {
-        const local = Math.max(0, c.t - p.delay);
-        const g = Math.min(1, local / 1.6);
-        const e = 1 - (1 - g) * (1 - g);
-        p.s.position.set(p.dir.x * c.R * e, p.dir.y * c.H * e + 0.2, p.dir.z * c.R * e);
-        p.s.position.y += Math.sin(c.t * 0.4 + p.delay * 5) * 0.06;
-        p.s.scale.setScalar(p.size * (0.35 + 0.65 * e) * (1 + c.t * 0.015));
-        p.s.material.rotation += p.spin * dt;
-        p.s.material.opacity = 0.88 * Math.min(1, local / 0.5) * fade;
-      });
-      c.coverage = grow * fade;
-      if (c.t >= c.life) {
-        c.puffs.forEach((p) => p.s.material.dispose());
-        this.scene.remove(c.group);
-        this.clouds.splice(i, 1);
+      c.fade = c.t > c.life - 3 ? Math.max(0, (c.life - c.t) / 3) : 1;
+      c.coverage = Math.min(1, c.t / 2.2) * c.fade;
+      if (c.t >= c.life) this.clouds.splice(i, 1);
+    }
+  }
+
+  // Собирает спрайты кадра; зовётся один раз прямо перед отрисовкой
+  flush() {
+    const { fx, floor } = this;
+    fx.begin(); floor.begin();
+    for (const b of this.bursts) {
+      const k = b.t / b.life, s = 0.4 + 0.8 * Math.sqrt(k);
+      if (b.flash) {
+        fx.push(b.x, b.y, b.z, 4.5 * s, 1, 0.98, 0.95, 1 - k, 0, TILE.glow, 1);
+        if (k < 0.35) fx.push(b.x, b.y, b.z, 2.2 * s, 1, 0.95, 0.85, 1 - k / 0.35, b.rot, TILE.star, 1);
+        fx.push(b.x, b.y, b.z, 6.5 * Math.sqrt(k), 0.7, 0.75, 0.85, 0.5 * (1 - k), 0, TILE.ring, 1);
+      } else fx.push(b.x, b.y, b.z, 1.3 * s, 0.8, 0.82, 0.78, (1 - k) * 0.8, b.rot, TILE.smoke + 1);
+    }
+    for (const c of this.clouds) {
+      for (const p of c.puffs) {
+        const local = c.t - p.delay;
+        if (local <= 0) continue;
+        const g = Math.min(1, local / 1.6), e = 1 - (1 - g) * (1 - g);
+        fx.push(c.x + p.x * c.R * e, GROUND + p.y * c.H * e + 0.2 + Math.sin(c.t * 0.4 + p.delay * 5) * 0.06, c.z + p.z * c.R * e,
+          p.size * (0.35 + 0.65 * e) * (1 + c.t * 0.015), p.tint, p.tint, p.tint * 0.98, 0.96 * Math.min(1, local / 0.5) * c.fade, p.rot + p.spin * c.t, p.tile);
       }
     }
+    for (const n of this.nades) {
+      const h = n.pos.y - GROUND;
+      if (h < 0.8) floor.push(n.pos.x, GROUND + 0.01, n.pos.z, 0.16 + h * 0.2, 0, 0, 0, 0.55 * (1 - h / 0.8), 0, TILE.shadow);
+    }
+    for (const draw of this.layers) draw(fx, floor);
+    floor.end(); fx.end(this.camera);
   }
 
   // Мировая точка → экран (px) и видна ли она
   project(p, W, H) {
-    const v = p.clone().project(this.camera);
+    const v = _a.copy(p).project(this.camera);
     const behind = v.z > 1;
     return { x: (v.x * 0.5 + 0.5) * W, y: (-v.y * 0.5 + 0.5) * H, visible: !behind && Math.abs(v.x) <= 1.1 && Math.abs(v.y) <= 1.1 };
   }
@@ -211,10 +186,10 @@ export class World {
     const out = [];
     for (const c of this.clouds) {
       if ((c.coverage || 0) < 0.25) continue;
-      const pc = c.center.clone().project(this.camera);
+      const pc = _a.copy(c.center).project(this.camera);
       if (pc.z > 1) continue;
-      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
-      const edge = c.center.clone().addScaledVector(right, c.R * 0.95).project(this.camera);
+      const right = _c.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+      const edge = _b.copy(c.center).addScaledVector(right, c.R * 0.95).project(this.camera);
       const x = (pc.x * 0.5 + 0.5) * W, y = (-pc.y * 0.5 + 0.5) * H;
       const r = Math.abs((edge.x - pc.x) * 0.5 * W) * c.coverage;
       out.push({ x, y: y - r * 0.15, r });
@@ -224,15 +199,13 @@ export class World {
 
   // Направление камеры в горизонтальной плоскости {x, z} и наклон (рад, + вверх)
   heading() {
-    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const f = _a.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const h = Math.hypot(f.x, f.z) || 1;
     return { x: f.x / h, z: f.z / h, pitch: Math.atan2(f.y, h) };
   }
 
   clear() {
     for (const n of this.nades) this.scene.remove(n.mesh);
-    for (const c of this.clouds) this.scene.remove(c.group);
-    for (const b of this.bursts) this.scene.remove(b.s);
     this.nades = []; this.clouds = []; this.bursts = []; this.events = [];
   }
 }

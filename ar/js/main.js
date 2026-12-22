@@ -1,7 +1,7 @@
 // Dark Arena AR — управление экранами, матчем и стрельбой
 import { Camera, cameraErrorText } from './camera.js';
 import { Detector } from './detector.js';
-import { View3D } from './view3d.js';
+import { View3D, loadViewModels } from './view3d.js';
 import { Hud } from './hud.js';
 import { Sfx, vibrate, buzz } from './audio.js';
 import { Net, normalizeCode } from './net.js';
@@ -13,7 +13,9 @@ import { Motion } from './motion.js';
 import { EYE } from './world.js';
 import { INFECTED } from './hostlogic.js';
 import { ZombieGame, ZTYPES, bearing, betterRun } from './zombies.js';
-import { ZombieView } from './zombiemodel.js';
+import { ZombieView, loadZombies } from './zombiemodel.js';
+import { loadSprites } from './sprites.js';
+import { Governor, RoomLight } from './quality.js';
 import {
   KNIFE, NADES, estimateDistance, viewFovY, viewFocal, nadeStrength, flashDuration, groundPos,
   throwDistance, launchVelocity, flightTime, selfFlash, SMOKE_SELF_R,
@@ -41,6 +43,8 @@ const SEEN_MS = 20000;   // направление на игрока, котор
 const video = $('cam');
 const cam = new Camera(video);
 const det = new Detector();
+det.allowWorker = params.get('det') !== 'main';   // ?det=main — распознавание в основном потоке
+const governor = new Governor(), roomLight = new RoomLight();
 const hud = new Hud();
 const sfx = new Sfx();
 const motion = new Motion();
@@ -196,12 +200,14 @@ function tryFullscreen() {
 }
 
 // ================= Подготовка камеры и модели =================
-function ensureView() {
+async function ensureView() {
+  const models = view ? null : await loadViewModels();
   if (!view) {
-    view = new View3D($('gl'));
+    view = new View3D($('gl'), models);
     view.motion = motion;
     view.setWeapon(weapon().id, false);
-    view.resize(window.innerWidth, window.innerHeight);
+    view.resize(window.innerWidth, window.innerHeight, governor.scale);
+    view.prewarm();
   }
   return view;
 }
@@ -209,6 +215,7 @@ function ensureView() {
 async function prepare(onProgress = () => {}) {
   if (S.prepared && cam.ready && cam.facing === 'environment') return true;
   if (S.preparing) return S.preparing;
+  loadViewModels().catch(() => {});   // качаются, пока человек разрешает камеру
   S.preparing = (async () => {
     try {
       await cam.open('environment');
@@ -224,9 +231,9 @@ async function prepare(onProgress = () => {}) {
       toast('Не удалось загрузить распознавание людей. Проверьте интернет и обновите страницу.', true, 7000);
       return false;
     }
-    try { ensureView(); } catch (e) {
+    try { await ensureView(); } catch (e) {
       console.error(e);
-      toast('Браузер не поддерживает WebGL — 3D-оружие не отобразится.', true);
+      toast('3D-оружие не загрузилось. Проверьте интернет и обновите страницу.', true);
     }
     S.prepared = true;
     return true;
@@ -1322,6 +1329,7 @@ function renderBest() {
 
 // Камера и 3D-сцена. Распознавание людей здесь не нужно: зомби нарисованные, 20 МБ модели не грузим
 async function prepareSolo() {
+  loadViewModels().catch(() => {});   // качаются, пока человек разрешает камеру
   try {
     await cam.open('environment');
   } catch (e) {
@@ -1329,9 +1337,9 @@ async function prepareSolo() {
     return false;
   }
   video.classList.add('on');
-  try { ensureView(); } catch (e) {
+  try { await ensureView(); } catch (e) {
     console.error(e);
-    toast('Браузер не поддерживает WebGL, без него зомби не нарисовать.', true, 7000);
+    toast('Не удалось запустить 3D. Проверьте интернет и обновите страницу.', true, 7000);
     return false;
   }
   return true;
@@ -1339,18 +1347,22 @@ async function prepareSolo() {
 
 async function launchZombies() {
   loading('Включаю камеру…');
+  const models = Promise.all([loadZombies(), loadSprites()]).then((r) => r[0], (e) => { console.error(e); return null; });
   const ok = await prepareSolo();
+  if (ok) loading('Загружаю зомби…');
+  const src = ok && await models;
   loading(false);
-  if (ok) startZombies();
+  if (ok && !src) toast('Не удалось загрузить модели зомби. Проверьте интернет и попробуйте ещё раз.', true, 6000);
+  if (src) startZombies(src);
 }
 
-function startZombies() {
+function startZombies(src) {
   stopZombies();
   S.mode = 'zombies';
   S.players.clear();
   const game = new ZombieGame();
   S.zb = {
-    game, zview: new ZombieView(view.world, -EYE), hitDirs: new Map(), warned: new Set(),
+    game, zview: new ZombieView(view.world, -EYE, src), hitDirs: new Map(), warned: new Set(),
     paused: false, overAt: 0, groanAt: 0, startedAt: performance.now(), gyroNote: false, best: loadBest(), scoreKey: '',
   };
   S.zb.zview.prewarm(view.renderer, view.world.camera);
@@ -1407,7 +1419,7 @@ function zombieHit(z, dmg, zone, how, point, sx, sy) {
   const res = zb.game.damage(z, dmg, zone, how);
   if (!res.dmg) return;
   if (how === 'gun') { S.stats.hits++; if (head) S.stats.heads++; }
-  if (point) zb.zview.splat(point.x, point.y - EYE, point.z, head);
+  if (point) zb.zview.splat(point.x, point.y - EYE, point.z, head, z.id);
   hud.hitmarker(res.killed ? 'kill' : head ? 'head' : '');
   hud.damageNumber(sx, sy, res.dmg, zone, how === 'knife' ? 'нож' : head ? 'в голову' : '');
   if (how === 'knife') sfx.knifeHit(); else if (head) sfx.headshot(); else sfx.hit();
@@ -1577,16 +1589,17 @@ function showZombieResults() {
 
 // ================= Игровой цикл =================
 let last = performance.now();
-let lastW = 0, lastH = 0;
+let lastW = 0, lastH = 0, lastScale = '', skipped = 0;
 
-function gameTick(now, dt) {
+function gameTick(now, dt, draw = true) {
   const W = window.innerWidth, H = window.innerHeight;
-  if (view && (W !== lastW || H !== lastH)) { view.resize(W, H); lastW = W; lastH = H; }
+  if (view && (W !== lastW || H !== lastH)) { view.resize(W, H, governor.scale); hud.resized(); lastW = W; lastH = H; skipped = -1; }
   const w = weapon();
   const ads = view ? view.ads : 0;
   const zoom = 1 + (w.adsZoom - 1) * ads;
   S.zoom = zoom;
-  video.style.transform = zoom > 1.001 ? `scale(${zoom.toFixed(3)})` : '';
+  const scale = zoom > 1.001 ? `scale(${zoom.toFixed(3)})` : '';
+  if (scale !== lastScale) { lastScale = scale; video.style.transform = scale; }
 
   // датчики: покачивание оружия и привязка гранат/дыма к комнате
   motion.update(dt);
@@ -1628,13 +1641,15 @@ function gameTick(now, dt) {
     hud.setTimerText(`${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`);
   }
 
-  if (DEBUG) hud.debug(`${det.delegate} · ${Math.round(det.cost)}мс · ${Math.round(1000 / det.interval)}Гц · людей: ${det.bodies.length} · видео ${video.videoWidth}×${video.videoHeight}`);
+  if (DEBUG) hud.debug(`${det.delegate} · ${Math.round(det.cost)}мс · ${Math.round(1000 / det.interval)}Гц · людей: ${det.bodies.length} · видео ${video.videoWidth}×${video.videoHeight} · 3D ${Math.round(governor.scale * 100)}%`);
 
   if (view) {
     view.update(dt);
     handleViewEvents();
     updateSmokes(now);
-    view.render();
+    view.setRoomLight(roomLight.update(video, now, dt));
+    // на паузе картинка стоит: рисуем изредка, телефон меньше греется
+    if (draw && (!S.zb || !S.zb.paused || ++skipped % 10 === 0)) view.render();
   }
 }
 
@@ -1643,10 +1658,14 @@ function frame() {
   requestAnimationFrame(frame);
   if (manual) return;
   const now = performance.now();
-  const dt = Math.min(0.1, (now - last) / 1000);
+  const ms = now - last;
+  const dt = Math.min(0.1, ms / 1000);
   last = now;
   try {
-    if (S.screen === 'game') gameTick(now, dt);
+    if (S.screen === 'game') {
+      if (view && governor.tick(ms)) { view.resize(lastW, lastH, governor.scale); skipped = -1; }   // холст очищен: рисуем сразу
+      gameTick(now, dt);
+    }
     else if (S.screen === 'scan') scanTick(now);
   } catch (e) {
     console.error(e);
@@ -1730,7 +1749,7 @@ window.addEventListener('beforeunload', () => { try { S.net && S.net.close(); } 
 window.__da = {
   S, det, hud, get view() { return view; }, cam, motion, tryFire, swapWeapon, setAds, startReload, prepare, knife, throwNade, onNetMessage, launchZombies, aimDir,
   // автотесты: остановить цикл и прокрутить игру на sec секунд фиксированными шагами
-  step(sec, dt = 1 / 30) { manual = true; for (let i = 0, n = Math.round(sec / dt); i < n; i++) gameTick(performance.now(), dt); },
+  step(sec, dt = 1 / 30) { manual = true; for (let i = 0, n = Math.round(sec / dt); i < n; i++) gameTick(performance.now(), dt, i === n - 1); },
   resume() { manual = false; last = performance.now(); },
 };
 
@@ -1745,6 +1764,16 @@ if (isIOS && !standalone) {
 }
 $('btn-install').addEventListener('click', () => { $('install-sheet').hidden = false; });
 $('btn-install-close').addEventListener('click', () => { $('install-sheet').hidden = true; });
+
+// ================= Загрузка впрок =================
+// Пока открыто меню, спокойно качаем модели и сохраняем файлы для следующих запусков
+const net0 = navigator.connection || {};
+if (!net0.saveData && !/2g/.test(net0.effectiveType || '')) {
+  setTimeout(async () => {
+    try { await loadViewModels(); await loadSprites(); await loadZombies(); } catch { /* загрузится при входе в игру */ }
+  }, 1200);
+}
+if ('serviceWorker' in navigator && !params.has('nosw')) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 if (roomParam) setTimeout(() => $('in-name').value ? $('btn-join').focus() : $('in-name').focus(), 50);
 renderBest();
